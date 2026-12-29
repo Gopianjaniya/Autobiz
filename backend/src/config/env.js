@@ -1,0 +1,53 @@
+import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+
+export const env = {
+    NODE_ENV: process.env.NODE_ENV || 'development',
+    PORT: parseInt(process.env.PORT || '5000', 10),
+    MONGODB_URI: process.env.MONGODB_URI || 'mongodb://localhost:27017/flowmind',
+    REDIS_URL: process.env.REDIS_URL || 'redis://localhost:6379',
+    JWT_SECRET: process.env.JWT_SECRET || 'flowmind-default-jwt-secret-key-32-chars-min',
+    JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '7d',
+    CORS_ORIGIN: process.env.CORS_ORIGIN || 'http://localhost:5173',
+    FRONTEND_URL: process.env.FRONTEND_URL || 'https://autobiz.ai',
+    META_WEBHOOK_VERIFY_TOKEN: process.env.META_WEBHOOK_VERIFY_TOKEN || '',
+    META_APP_SECRET: process.env.META_APP_SECRET || '',
+    WHATSAPP_TOKEN: process.env.WHATSAPP_TOKEN || '',
+    WHATSAPP_PHONE_NUMBER_ID: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
+    WHATSAPP_VERIFY_TOKEN: process.env.WHATSAPP_VERIFY_TOKEN || '',
+    // Public base URL of this API server (used for story image URLs sent to Meta Graph API)
+    SERVER_BASE_URL: process.env.SERVER_BASE_URL || process.env.RENDER_EXTERNAL_URL || '',
+    ENCRYPTION_KEY: process.env.ENCRYPTION_KEY || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    AI_PROVIDER: (process.env.AI_PROVIDER || 'gemini').toLowerCase(),
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY || '',
+    GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite-preview',
+    AI_DAILY_LIMIT_PER_WORKSPACE: parseInt(process.env.AI_DAILY_LIMIT_PER_WORKSPACE || '50', 10),
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY || '',
+    CLOUDINARY_CLOUD_NAME: process.env.CLOUDINARY_CLOUD_NAME || '',
+    CLOUDINARY_API_KEY: process.env.CLOUDINARY_API_KEY || '',
+    CLOUDINARY_API_SECRET: process.env.CLOUDINARY_API_SECRET || '',
+    RESEND_API_KEY: process.env.RESEND_API_KEY || '',
+    SMTP: {
+        HOST: process.env.SMTP_HOST || 'smtp.mailtrap.io',
+        PORT: parseInt(process.env.SMTP_PORT || '2525', 10),
+        USER: process.env.SMTP_USER || '',
+        PASS: process.env.SMTP_PASS || '',
+        FROM: process.env.FROM_EMAIL || 'noreply@autobiz.ai'
+    }
+};
+
+/**
+ * Resolves a clean customer-facing storefront URL from FRONTEND_URL,
+ * never leaking local LAN IPs (192.168.x.x) into DMs or customer links.
+ */
+export function getPublicFrontendUrl() {
+    const raw = (process.env.FRONTEND_URL || env.FRONTEND_URL || '').trim().replace(/\/$/, '');
+    if (!raw || /^https?:\/\/192\.168\.\d+\.\d+(?::\d+)?/i.test(raw)) {
+        return 'https://autobiz.ai';
+    }
+    return raw;
+}

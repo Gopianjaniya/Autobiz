@@ -1,0 +1,337 @@
+import mongoose from 'mongoose';
+import { Workspace } from './workspace.model.js';
+import { Membership } from './membership.model.js';
+import { JoinRequest } from './joinRequest.model.js';
+import { User } from '../users/user.model.js';
+import { getDefaultPermissionsForCategory } from '../invitations/invitation.service.js';
+import { AppError } from '../../utils/AppError.js';
+import { normalizePhoneForStorage } from '../../utils/phoneUtils.js';
+
+export const workspaceService = {
+    create: async(userId, data) => {
+        const slug = `${data.name.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${Date.now().toString().slice(-4)}`;
+        const workspace = await Workspace.create({
+            name: data.name,
+            slug,
+            ownerId: userId
+        });
+
+        await Membership.create({
+            workspaceId: workspace._id,
+            userId,
+            role: 'owner'
+        });
+
+        return workspace;
+    },
+
+    getAllForUser: async(userId) => {
+        let memberships = await Membership.find({ userId }).populate('workspaceId');
+        let validMemberships = memberships.filter((m) => m.workspaceId != null);
+
+        // Self-heal: If user is owner of workspaces but membership was missing
+        const ownedWorkspaces = await Workspace.find({ ownerId: userId });
+        for (const ow of ownedWorkspaces) {
+            const hasMembership = validMemberships.some(
+                (m) => (m.workspaceId._id || m.workspaceId).toString() === ow._id.toString()
+            );
+            if (!hasMembership) {
+                await Membership.create({
+                    workspaceId: ow._id,
+                    userId,
+                    role: 'owner',
+                    category: 'Operations',
+                    permissions: ['*'],
+                    membershipStatus: 'active'
+                });
+                validMemberships.push({
+                    workspaceId: ow,
+                    role: 'owner',
+                    category: 'Operations',
+                    permissions: ['*']
+                });
+            }
+        }
+
+        return validMemberships.map((m) => {
+            const ws = typeof m.workspaceId.toObject === 'function' ? m.workspaceId.toObject() : m.workspaceId;
+            return {
+                ...ws,
+                role: m.role || 'member',
+                category: m.category || 'Operations',
+                permissions: m.permissions || ['*']
+            };
+        });
+    },
+
+    getById: async(workspaceId, userId) => {
+        if (!mongoose.Types.ObjectId.isValid(workspaceId)) {
+            throw new AppError('Workspace not found', 404);
+        }
+
+        const membership = await Membership.findOne({ workspaceId, userId });
+        if (!membership) {
+            throw new AppError('Forbidden: You do not have access to this workspace', 403);
+        }
+
+        const ws = await Workspace.findById(workspaceId);
+        if (!ws) throw new AppError('Workspace not found', 404);
+        return ws;
+    },
+
+    update: async(workspaceId, userId, data) => {
+        if (!mongoose.Types.ObjectId.isValid(workspaceId)) {
+            throw new AppError('Workspace not found', 404);
+        }
+
+        const membership = await Membership.findOne({ workspaceId, userId });
+        if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) {
+            throw new AppError('Forbidden: Only workspace owners and admins can update workspace settings', 403);
+        }
+
+        const { _id, ownerId, createdAt, updatedAt, ...allowedData } = data;
+
+        // Normalize the business WhatsApp number ('+91 87709 15122' -> '+918770915122')
+        if (allowedData.storeSettings?.whatsappNumber) {
+            allowedData.storeSettings.whatsappNumber = normalizePhoneForStorage(
+                allowedData.storeSettings.whatsappNumber
+            );
+        }
+
+        const updated = await Workspace.findByIdAndUpdate(workspaceId, { $set: allowedData }, { new: true, runValidators: true });
+        if (!updated) throw new AppError('Workspace not found', 404);
+        return updated;
+    },
+
+    getMembers: async(workspaceId, userId) => {
+        if (!mongoose.Types.ObjectId.isValid(workspaceId)) {
+            throw new AppError('Workspace not found', 404);
+        }
+
+        const membership = await Membership.findOne({ workspaceId, userId });
+        if (!membership) {
+            throw new AppError('Forbidden: Access denied to this workspace', 403);
+        }
+
+        const memberships = await Membership.find({ workspaceId }).populate('userId', '_id name email phone role');
+        return memberships
+            .filter((m) => m.userId != null)
+            .map((m) => ({
+                _id: m.userId._id,
+                name: m.userId.name || m.userId.email.split('@')[0],
+                email: m.userId.email,
+                phone: m.userId.phone || '',
+                department: m.category || 'General',
+                role: m.role,
+                status: m.membershipStatus || 'active'
+            }));
+    },
+
+    getPublicBySlugOrId: async(slugOrId) => {
+        let ws = null;
+        if (mongoose.Types.ObjectId.isValid(slugOrId)) {
+            ws = await Workspace.findById(slugOrId).populate('ownerId', 'name email');
+        }
+        if (!ws) {
+            ws = await Workspace.findOne({ slug: String(slugOrId).toLowerCase().trim() }).populate('ownerId', 'name email');
+        }
+        if (!ws) {
+            throw new AppError('Company / Workspace not found', 404);
+        }
+        return {
+            _id: ws._id,
+            name: ws.name,
+            slug: ws.slug,
+            plan: ws.plan,
+            ownerName: ws.ownerId?.name || 'Company Owner'
+        };
+    },
+
+    submitJoinRequest: async(userId, slugOrId, { requestedCategory = 'Sales', note = '', phone = '', isInviteSignup = false } = {}) => {
+        let ws = null;
+        if (mongoose.Types.ObjectId.isValid(slugOrId)) {
+            ws = await Workspace.findById(slugOrId);
+        }
+        if (!ws) {
+            ws = await Workspace.findOne({ slug: String(slugOrId).toLowerCase().trim() });
+        }
+        if (!ws) throw new AppError('Workspace not found', 404);
+
+        const user = await User.findById(userId);
+        if (!user) throw new AppError('User not found', 404);
+
+        if (phone && !user.phone) {
+            user.phone = phone;
+            await user.save();
+        }
+
+        // Check if user is already an active member
+        const existingMembership = await Membership.findOne({ workspaceId: ws._id, userId });
+        if (existingMembership && existingMembership.membershipStatus !== 'revoked') {
+            throw new AppError('You are already an active member of this organization', 409);
+        }
+
+        // Every signup via QR / invite link creates a PENDING join request.
+        // Membership is activated ONLY when the Owner approves the request.
+        // Check if pending request exists
+        let joinReq = await JoinRequest.findOne({ workspaceId: ws._id, userId, status: 'pending' });
+        if (joinReq) {
+            joinReq.requestedCategory = requestedCategory;
+            joinReq.note = note ? note.trim() : joinReq.note;
+            if (phone) joinReq.phone = phone;
+            await joinReq.save();
+            return {
+                request: joinReq,
+                isNew: false,
+                message: 'Existing join request updated and is awaiting owner approval.'
+            };
+        }
+
+        // Mark the applicant as pending so they can never appear in the staff table
+        // and cannot log in to any dashboard until the Owner approves.
+        await User.findByIdAndUpdate(userId, { $set: { status: 'pending' } });
+
+        joinReq = await JoinRequest.create({
+            workspaceId: ws._id,
+            userId,
+            name: user.name || user.email.split('@')[0],
+            email: user.email,
+            phone: phone || user.phone || '',
+            requestedCategory,
+            note: note ? note.trim() : '',
+            status: 'pending'
+        });
+
+        return {
+            request: joinReq,
+            isNew: true,
+            message: 'Join request submitted successfully. Awaiting owner approval.'
+        };
+    },
+
+    getMyJoinRequest: async(userId, slugOrId) => {
+        let ws = null;
+        if (mongoose.Types.ObjectId.isValid(slugOrId)) {
+            ws = await Workspace.findById(slugOrId);
+        }
+        if (!ws) {
+            ws = await Workspace.findOne({ slug: String(slugOrId).toLowerCase().trim() });
+        }
+        if (!ws) throw new AppError('Workspace not found', 404);
+
+        const membership = await Membership.findOne({ workspaceId: ws._id, userId });
+        const request = await JoinRequest.findOne({ workspaceId: ws._id, userId }).sort({ createdAt: -1 });
+
+        return {
+            isMember: !!(membership && membership.membershipStatus !== 'revoked'),
+            role: membership?.role || null,
+            category: membership?.category || null,
+            request
+        };
+    },
+
+    listJoinRequests: async(workspaceId, currentUserId) => {
+        let membership = await Membership.findOne({ workspaceId, userId: currentUserId });
+        if (!membership) {
+            const ws = await Workspace.findById(workspaceId);
+            if (ws && ws.ownerId && ws.ownerId.toString() === currentUserId.toString()) {
+                membership = { role: 'owner' };
+            }
+        }
+        if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) {
+            throw new AppError('Forbidden: Only owners and admins can manage join requests', 403);
+        }
+
+        return await JoinRequest.find({ workspaceId })
+            .populate('userId', 'name email avatar')
+            .sort({ createdAt: -1 });
+    },
+
+    approveJoinRequest: async(workspaceId, requestId, currentUserId, { role, category, permissions } = {}) => {
+        let membership = await Membership.findOne({ workspaceId, userId: currentUserId });
+        if (!membership) {
+            const ws = await Workspace.findById(workspaceId);
+            if (ws && ws.ownerId && ws.ownerId.toString() === currentUserId.toString()) {
+                membership = { role: 'owner' };
+            }
+        }
+        if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) {
+            throw new AppError('Forbidden: Only owners and admins can approve join requests', 403);
+        }
+
+        const joinReq = await JoinRequest.findOne({ _id: requestId, workspaceId });
+        if (!joinReq) throw new AppError('Join request not found', 404);
+        if (joinReq.status === 'approved') {
+            throw new AppError('Join request is already approved', 400);
+        }
+
+        const assignedCategory = category || joinReq.requestedCategory || 'Sales';
+        // System role is always 'employee' — department is stored separately in category.
+        const assignedRole = 'employee';
+        const assignedPermissions = (permissions && Array.isArray(permissions) && permissions.length > 0)
+            ? permissions
+            : getDefaultPermissionsForCategory(assignedCategory, assignedRole);
+
+        // Update or create Membership
+        let userMembership = await Membership.findOne({ workspaceId, userId: joinReq.userId });
+        if (!userMembership) {
+            userMembership = await Membership.create({
+                workspaceId,
+                userId: joinReq.userId,
+                role: assignedRole,
+                category: assignedCategory,
+                permissions: assignedPermissions,
+                membershipStatus: 'active'
+            });
+        } else {
+            userMembership.role = assignedRole;
+            userMembership.category = assignedCategory;
+            userMembership.permissions = assignedPermissions;
+            userMembership.membershipStatus = 'active';
+            await userMembership.save();
+        }
+
+        joinReq.status = 'approved';
+        joinReq.assignedRole = assignedRole;
+        joinReq.assignedCategory = assignedCategory;
+        joinReq.assignedPermissions = assignedPermissions;
+        joinReq.reviewedBy = currentUserId;
+        joinReq.reviewedAt = new Date();
+        await joinReq.save();
+
+        // Activate the applicant so they can log in immediately
+        await User.findByIdAndUpdate(joinReq.userId, { $set: { status: 'active', isActive: true, role: 'employee' } });
+
+        return {
+            request: joinReq,
+            membership: userMembership
+        };
+    },
+
+    rejectJoinRequest: async(workspaceId, requestId, currentUserId, { reason = '' } = {}) => {
+        let membership = await Membership.findOne({ workspaceId, userId: currentUserId });
+        if (!membership) {
+            const ws = await Workspace.findById(workspaceId);
+            if (ws && ws.ownerId && ws.ownerId.toString() === currentUserId.toString()) {
+                membership = { role: 'owner' };
+            }
+        }
+        if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) {
+            throw new AppError('Forbidden: Only owners and admins can reject join requests', 403);
+        }
+
+        const joinReq = await JoinRequest.findOne({ _id: requestId, workspaceId });
+        if (!joinReq) throw new AppError('Join request not found', 404);
+
+        joinReq.status = 'rejected';
+        joinReq.rejectionReason = reason ? reason.trim() : 'Declined by organization owner';
+        joinReq.reviewedBy = currentUserId;
+        joinReq.reviewedAt = new Date();
+        await joinReq.save();
+
+        // Block login for rejected applicants
+        await User.findByIdAndUpdate(joinReq.userId, { $set: { status: 'inactive' } });
+
+        return { request: joinReq };
+    }
+};

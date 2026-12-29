@@ -1,0 +1,38 @@
+{
+    "name": "flowmind-backend",
+    "version": "1.0.0",
+    "type": "module",
+    "description": "AutoBiz Backend Engine & API Server",
+    "main": "src/server.js",
+    "scripts": {
+        "start": "node src/server.js",
+        "dev": "nodemon --watch src --ext js,mjs,json src/server.js",
+        "seed": "node scripts/seedFullDatabase.js",
+        "create-indexes": "node scripts/createIndexes.js",
+        "test": "node --test tests/**/*.test.js"
+    },
+    "dependencies": {
+        "bcryptjs": "^2.4.3",
+        "cloudinary": "^2.11.0",
+        "cors": "^2.8.5",
+        "dotenv": "^16.4.5",
+        "express": "^4.21.1",
+        "express-rate-limit": "^7.4.1",
+        "ffmpeg-static": "^5.3.0",
+        "helmet": "^8.0.0",
+        "jsonwebtoken": "^9.0.2",
+        "mongoose": "^8.8.2",
+        "morgan": "^1.10.0",
+        "multer": "^2.5.0",
+        "node-cron": "^4.6.0",
+        "nodemailer": "^10.3.1",
+        "nodemon": "^3.1.14",
+        "sharp": "^0.35.5",
+        "socket.io": "^4.8.1",
+        "uuid": "^10.0.0",
+        "zod": "^3.23.8"
+    },
+    "devDependencies": {
+        "eslint": "^9.14.0"
+    }
+}
