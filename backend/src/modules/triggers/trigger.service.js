@@ -1,5 +1,5 @@
 import { Trigger } from './trigger.model.js';
-import { v4 as uuidv4 } from 'uuid';
+import crypto from 'crypto';
 import { AppError } from '../../utils/AppError.js';
 
 export const triggerService = {
@@ -8,13 +8,16 @@ export const triggerService = {
             throw new AppError('Workspace context is required', 400);
         }
 
+        // Long unguessable random hook id (48 hex chars = 192 bits of entropy)
+        const hookId = crypto.randomBytes(24).toString('hex');
+
         const triggerData = {
             workspaceId,
             workflowId: data.workflowId,
             type: data.type || 'webhook',
             config: {
                 ...data.config,
-                webhookEndpoint: `/api/v1/webhooks/${uuidv4()}`
+                webhookEndpoint: `/api/v1/webhooks/${hookId}`
             },
             isActive: true
         };

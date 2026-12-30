@@ -22,6 +22,7 @@ export const webhookController = {
 
     receive: asyncHandler(async(req, res) => {
         const hookId = req.params.hookId;
+        // Unknown/inactive hook throws AppError(404) from the service (same response for all misses)
         const result = await webhookService.handleIncoming(hookId, req.body, req.headers);
         res.status(200).json({ status: 'success', data: result });
     })

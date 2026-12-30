@@ -452,10 +452,10 @@ describe('GO-LIVE Change 3: production CORS parsing & origin restriction', () =>
 });
 
 // ---------------------------------------------------------------------------
-// Change 4 — demo social login button is hidden in production builds
+// Change 4 — demo social login removed from auth pages
 // ---------------------------------------------------------------------------
-describe('GO-LIVE Change 4: demo social login is hidden from production builds', () => {
-  it('RegisterPage gates social auth UI behind import.meta.env.DEV', () => {
+describe('GO-LIVE Change 4: fake social login removed from auth pages', () => {
+  it('RegisterPage has no social auth handler, demo token or Google/GitHub buttons', () => {
     const src = readRepoFile(
       'frontend',
       'src',
@@ -464,53 +464,36 @@ describe('GO-LIVE Change 4: demo social login is hidden from production builds',
       'pages',
       'RegisterPage.jsx',
     );
-    assert.match(
-      src,
-      /import\.meta\.env\.DEV/,
-      'social buttons must be gated so they do not render in production builds',
-    );
+    assert.doesNotMatch(src, /handleSocialAuth/, 'handleSocialAuth must be removed');
+    assert.doesNotMatch(src, /demo_token_/, 'demo token must be removed');
+    assert.doesNotMatch(src, /Continue with Google/i, 'Google button must be removed');
+    assert.doesNotMatch(src, /Continue with GitHub/i, 'GitHub button must be removed');
   });
 
-  it('RegisterPage renders social buttons only inside the import.meta.env.DEV JSX branch', () => {
-    const src = readRepoFile(
-      'frontend',
-      'src',
-      'features',
-      'auth',
-      'pages',
+  it('LoginPage and other auth pages contain no demo token social login pattern', () => {
+    for (const page of [
+      'LoginPage.jsx',
       'RegisterPage.jsx',
-    );
-    const devGateIdx = src.indexOf('import.meta.env.DEV');
-    const googleBtnIdx = src.indexOf('Continue with Google');
-    const githubBtnIdx = src.indexOf('Continue with GitHub');
-    const socialHandlerIdx = src.indexOf('const handleSocialAuth');
-
-    assert.ok(devGateIdx > -1, 'DEV gate should exist');
-    assert.ok(googleBtnIdx > -1, 'Google button should exist (dev only)');
-    assert.ok(githubBtnIdx > -1, 'GitHub button should exist (dev only)');
-    assert.ok(
-      socialHandlerIdx > -1,
-      'dev fallback handler should exist for local development',
-    );
-    // The DEV conditional must open before the social buttons are rendered in JSX.
-    assert.ok(
-      devGateIdx < googleBtnIdx,
-      'import.meta.env.DEV gate must come before the Google button',
-    );
-    assert.ok(
-      devGateIdx < githubBtnIdx,
-      'import.meta.env.DEV gate must come before the GitHub button',
-    );
-    assert.match(
-      src,
-      /hidden in production builds/,
-      'comment should document the production hiding contract',
-    );
-    assert.match(
-      src,
-      /demo_token_/,
-      'the dev-only handler is expected to still contain the demo token for local dev',
-    );
+      'ForgotPasswordPage.jsx',
+      'ResetPasswordPage.jsx',
+      'VerifyEmailPage.jsx',
+      'AcceptInvitationPage.jsx',
+      'CompanyJoinPage.jsx',
+      'ApprovalPendingPage.jsx',
+    ]) {
+      const src = readRepoFile(
+        'frontend',
+        'src',
+        'features',
+        'auth',
+        'pages',
+        page,
+      );
+      assert.doesNotMatch(src, /demo_token_/, `${page} must not contain demo_token_`);
+      assert.doesNotMatch(src, /handleSocialAuth/, `${page} must not contain handleSocialAuth`);
+      assert.doesNotMatch(src, /Continue with Google/i, `${page} must not contain Google social button`);
+      assert.doesNotMatch(src, /Continue with GitHub/i, `${page} must not contain GitHub social button`);
+    }
   });
 });
 

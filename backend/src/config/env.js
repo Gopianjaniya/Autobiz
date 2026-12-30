@@ -5,12 +5,44 @@ import { fileURLToPath } from 'url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
+const DEFAULT_JWT_SECRET = 'flowmind-default-jwt-secret-key-32-chars-min';
+const DEFAULT_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+/**
+ * Validates that production deployments never run with missing or hardcoded secrets.
+ * Throws an Error (fail-fast at startup) for invalid production configuration.
+ */
+export function validateEnv(rawEnv = process.env) {
+    const nodeEnv = rawEnv.NODE_ENV || 'development';
+    if (nodeEnv !== 'production') {
+        return;
+    }
+
+    const jwtSecret = rawEnv.JWT_SECRET || '';
+    if (!jwtSecret || jwtSecret === DEFAULT_JWT_SECRET || jwtSecret.length < 32) {
+        throw new Error(
+            'Production config error: JWT_SECRET must be set to a unique value of at least 32 characters (default secret refused).'
+        );
+    }
+
+    const encryptionKey = rawEnv.ENCRYPTION_KEY || '';
+    if (
+        !encryptionKey ||
+        encryptionKey === DEFAULT_ENCRYPTION_KEY ||
+        !/^[0-9a-fA-F]{64}$/.test(encryptionKey)
+    ) {
+        throw new Error(
+            'Production config error: ENCRYPTION_KEY must be set to a unique 64-character hex string (default key refused).'
+        );
+    }
+}
+
 export const env = {
     NODE_ENV: process.env.NODE_ENV || 'development',
     PORT: parseInt(process.env.PORT || '5000', 10),
     MONGODB_URI: process.env.MONGODB_URI || 'mongodb://localhost:27017/flowmind',
     REDIS_URL: process.env.REDIS_URL || 'redis://localhost:6379',
-    JWT_SECRET: process.env.JWT_SECRET || 'flowmind-default-jwt-secret-key-32-chars-min',
+    JWT_SECRET: process.env.JWT_SECRET || DEFAULT_JWT_SECRET,
     JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '7d',
     CORS_ORIGIN: process.env.CORS_ORIGIN || 'http://localhost:5173',
     FRONTEND_URL: process.env.FRONTEND_URL || 'https://autobiz.ai',
@@ -21,7 +53,7 @@ export const env = {
     WHATSAPP_VERIFY_TOKEN: process.env.WHATSAPP_VERIFY_TOKEN || '',
     // Public base URL of this API server (used for story image URLs sent to Meta Graph API)
     SERVER_BASE_URL: process.env.SERVER_BASE_URL || process.env.RENDER_EXTERNAL_URL || '',
-    ENCRYPTION_KEY: process.env.ENCRYPTION_KEY || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    ENCRYPTION_KEY: process.env.ENCRYPTION_KEY || DEFAULT_ENCRYPTION_KEY,
     AI_PROVIDER: (process.env.AI_PROVIDER || 'gemini').toLowerCase(),
     GEMINI_API_KEY: process.env.GEMINI_API_KEY || '',
     GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite-preview',
@@ -39,6 +71,9 @@ export const env = {
         FROM: process.env.FROM_EMAIL || 'noreply@autobiz.ai'
     }
 };
+
+// Fail fast on invalid production secret configuration (dev/test unaffected)
+validateEnv(process.env);
 
 /**
  * Resolves a clean customer-facing storefront URL from FRONTEND_URL,
