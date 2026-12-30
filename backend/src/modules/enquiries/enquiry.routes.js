@@ -5,11 +5,12 @@ import { authenticate } from '../../middleware/authenticate.js';
 import { requireWorkspace } from '../../middleware/requireWorkspace.js';
 import { authorize } from '../../middleware/authorize.js';
 import { PERMISSIONS } from '../../security/permissions.js';
+import { publicLeadRateLimiter } from '../../middleware/rateLimiter.js';
 
 const router = Router();
 
 // Public enquiry submission (NO authentication). Accepts workspace id or org slug.
-router.post('/public/:workspaceId', enquiryController.createPublic);
+router.post('/public/:workspaceId', publicLeadRateLimiter, enquiryController.createPublic);
 
 // Protect all internal enquiry routes with authentication and workspace context
 router.use(authenticate, requireWorkspace);

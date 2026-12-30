@@ -64,7 +64,7 @@ test('INVITATIONS: Validate and accept invitation creates membership and returns
     assert.strictEqual(membership.role, 'sales');
 
     // 4. Verify invitation is now marked accepted
-    const updatedInvite = await Invitation.findOne({ token: invite.token });
+    const updatedInvite = await Invitation.findOne({ tokenHash: hashInvitationToken(invite.token) });
     assert.strictEqual(updatedInvite.status, 'accepted');
 });
 
@@ -178,4 +178,183 @@ test('INVITATIONS: Accept and register new employee atomically', async () => {
     // Verify invitation status is accepted
     const updatedInvite = await Invitation.findById(invite._id);
     assert.strictEqual(updatedInvite.status, 'accepted');
+});
+// ---------------------------------------------------------------------------
+// SECURITY: invitation token injection & raw token storage
+// ---------------------------------------------------------------------------
+test('SECURITY: operator object token is rejected (validate / accept / acceptAndRegister)', async () => {
+    const ownerId = new mongoose.Types.ObjectId();
+    const workspace = await Workspace.create({
+        name: 'Injection Guard Store',
+        slug: `inject-guard-${Date.now()}`,
+        ownerId
+    });
+    const invite = await invitationService.createInvitation({
+        workspaceId: workspace._id.toString(),
+        email: `victim.${Date.now()}@test.com`,
+        name: 'Victim',
+        category: 'Sales',
+        role: 'sales',
+        invitedBy: ownerId
+    });
+
+    const operators = [
+        { $ne: null },
+        { $gt: '' },
+        { $regex: '.*' },
+        { $exists: true },
+        ['not-a-string'],
+        12345,
+        { tokenHash: { $ne: null } }
+    ];
+
+    for (const badToken of operators) {
+        await assert.rejects(
+            () => invitationService.validateInvitation(badToken),
+            (err) => err.statusCode === 400 || err.statusCode === 404,
+            `validateInvitation must reject ${JSON.stringify(badToken)}`
+        );
+        await assert.rejects(
+            () => invitationService.acceptInvitation(badToken, new mongoose.Types.ObjectId().toString()),
+            (err) => err.statusCode === 400 || err.statusCode === 404,
+            `acceptInvitation must reject ${JSON.stringify(badToken)}`
+        );
+        await assert.rejects(
+            () => invitationService.acceptAndRegister({ rawToken: badToken, name: 'Attacker', password: 'password123' }),
+            (err) => err.statusCode === 400 || err.statusCode === 404,
+            `acceptAndRegister must reject ${JSON.stringify(badToken)}`
+        );
+    }
+
+    // Invitation must still be pending and NOT accepted by any of the above attempts
+    const stillPending = await Invitation.findById(invite._id);
+    assert.strictEqual(stillPending.status, 'pending');
+
+    // Raw token must not be stored on the document
+    const raw = await mongoose.connection.collection('invitations').findOne({ _id: invite._id });
+    assert.strictEqual(raw.token, undefined, 'raw token must never be stored in DB');
+    assert.ok(raw.tokenHash, 'tokenHash must be stored');
+});
+
+test('SECURITY: legacy raw-token filter cannot resolve (tokenHash-only lookup)', async () => {
+    const ownerId = new mongoose.Types.ObjectId();
+    const workspace = await Workspace.create({
+        name: 'Legacy Lookup Store',
+        slug: `legacy-lookup-${Date.now()}`,
+        ownerId
+    });
+    const invite = await invitationService.createInvitation({
+        workspaceId: workspace._id.toString(),
+        email: `legacy.${Date.now()}@test.com`,
+        name: 'Legacy',
+        category: 'Sales',
+        role: 'sales',
+        invitedBy: ownerId
+    });
+
+    // Querying by raw token field finds nothing because lookup is hash-only
+    const byRaw = await Invitation.findOne({ token: invite.token });
+    assert.strictEqual(byRaw, null);
+});test('SECURITY: non-owner cannot invite role owner/admin or grant more permissions than they have', async () => {
+    const ownerId = new mongoose.Types.ObjectId();
+    const managerId = new mongoose.Types.ObjectId();
+    const workspace = await Workspace.create({
+        name: 'Role Guard Store',
+        slug: `role-guard-${Date.now()}`,
+        ownerId
+    });
+
+    // Manager has WORKSPACE_INVITE but only a limited permission set
+    const managerPermissions = ['workspace:invite', 'enquiries:view', 'tasks:view'];
+    await Membership.create({
+        workspaceId: workspace._id,
+        userId: managerId,
+        role: 'manager',
+        category: 'Sales',
+        permissions: managerPermissions,
+        membershipStatus: 'active'
+    });
+
+    // Manager trying to invite an owner -> 403
+    await assert.rejects(
+        () => invitationService.createInvitation({
+            workspaceId: workspace._id.toString(),
+            email: `owner.${Date.now()}@test.com`,
+            role: 'owner',
+            category: 'Operations',
+            invitedBy: managerId,
+            actorRole: 'manager',
+            actorPermissions: managerPermissions
+        }),
+        (err) => err.statusCode === 403 || err.statusCode === 400
+    );
+
+    // Admin trying to invite owner -> 403
+    await assert.rejects(
+        () => invitationService.createInvitation({
+            workspaceId: workspace._id.toString(),
+            email: `owner2.${Date.now()}@test.com`,
+            role: 'owner',
+            category: 'Operations',
+            invitedBy: managerId,
+            actorRole: 'admin',
+            actorPermissions: ['*']
+        }),
+        (err) => err.statusCode === 403 || err.statusCode === 400
+    );
+
+    // Manager trying to grant a permission they do not hold -> 403
+    await assert.rejects(
+        () => invitationService.createInvitation({
+            workspaceId: workspace._id.toString(),
+            email: `escalate.${Date.now()}@test.com`,
+            role: 'sales',
+            category: 'Sales',
+            permissions: ['enquiries:view', 'workspace:update'],
+            invitedBy: managerId,
+            actorRole: 'manager',
+            actorPermissions: managerPermissions
+        }),
+        (err) => err.statusCode === 403
+    );
+
+    // Manager inviting with allowed role + subset of own permissions succeeds
+    const okInvite = await invitationService.createInvitation({
+        workspaceId: workspace._id.toString(),
+        email: `okstaff.${Date.now()}@test.com`,
+        role: 'sales',
+        category: 'Sales',
+        permissions: ['enquiries:view'],
+        invitedBy: managerId,
+        actorRole: 'manager',
+        actorPermissions: managerPermissions
+    });
+    assert.strictEqual(okInvite.role, 'sales');
+    assert.deepStrictEqual(okInvite.permissions, ['enquiries:view']);
+
+    // Owner can invite any allowed role (including owner-created owner/admin)
+    const ownerInvite = await invitationService.createInvitation({
+        workspaceId: workspace._id.toString(),
+        email: `admin.${Date.now()}@test.com`,
+        role: 'admin',
+        category: 'Operations',
+        invitedBy: ownerId,
+        actorRole: 'owner',
+        actorPermissions: ['*']
+    });
+    assert.strictEqual(ownerInvite.role, 'admin');
+
+    // Unknown/arbitrary role rejected
+    await assert.rejects(
+        () => invitationService.createInvitation({
+            workspaceId: workspace._id.toString(),
+            email: `weird.${Date.now()}@test.com`,
+            role: 'superuser',
+            category: 'Operations',
+            invitedBy: ownerId,
+            actorRole: 'owner',
+            actorPermissions: ['*']
+        }),
+        (err) => err.statusCode === 400
+    );
 });

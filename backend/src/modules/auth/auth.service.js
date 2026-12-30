@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
 import { env } from '../../config/env.js';
 import { hashPassword, comparePassword } from '../../security/password.js';
 import { authRepository } from './auth.repository.js';
@@ -6,6 +7,13 @@ import { AppError } from '../../utils/AppError.js';
 import { Workspace } from '../workspaces/workspace.model.js';
 import { Membership } from '../workspaces/membership.model.js';
 import { JoinRequest } from '../workspaces/joinRequest.model.js';
+import { User } from '../users/user.model.js';
+import { emailProvider } from '../../integrations/email.provider.js';
+
+const RESET_TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes
+
+const hashResetToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
+const isValidResetToken = (token) => typeof token === 'string' && /^[a-f0-9]{16,256}$/i.test(token);
 
 export const authService = {
     register: async({ name, email, password, phone, role }) => {
@@ -70,17 +78,13 @@ export const authService = {
             throw new AppError('Invalid email or password', 401);
         }
 
-        if (user.status === 'pending') {
-            throw new AppError('Your account is awaiting Owner approval.', 403);
-        }
-        if (user.status === 'inactive' || user.isActive === false) {
-            throw new AppError('403 Forbidden: Your workspace access has been revoked.', 403);
-        }
-
         const isValid = await comparePassword(password, user.password);
         if (!isValid) {
             throw new AppError('Invalid email or password', 401);
         }
+
+        // Workspace access is scoped per-membership: do NOT block the whole account
+        // because of one workspace's pending/revoked membership.
 
         const token = jwt.sign(
             { id: user._id, email: user.email, name: user.name, role: user.role },
@@ -334,5 +338,60 @@ export const authService = {
             pendingJoinRequest,
             hasRevokedMembership
         };
+    },
+
+    forgotPassword: async(email) => {
+        const cleanEmail = String(email || '').toLowerCase().trim();
+        const user = await User.findOne({ email: cleanEmail }).select('+password');
+
+        // Always resolve the same way — never reveal whether the email exists
+        if (user) {
+            const rawToken = crypto.randomBytes(32).toString('hex');
+            user.passwordResetToken = hashResetToken(rawToken);
+            user.passwordResetExpires = new Date(Date.now() + RESET_TOKEN_TTL_MS);
+            await user.save();
+
+            const resetUrl = `${env.FRONTEND_URL}/reset-password?token=${encodeURIComponent(rawToken)}`;
+            try {
+                await emailProvider.sendEmail({
+                    to: user.email,
+                    subject: 'AutoBiz password reset',
+                    text: `Reset your AutoBiz password using this link (valid 15 minutes, single use): ${resetUrl}`,
+                    html: `<p>Use this link to reset your AutoBiz password. It is valid for 15 minutes and can be used once.</p><p><a href="${resetUrl}">Reset password</a></p>`
+                });
+            } catch (err) {
+                // Do not leak provider errors to the caller
+                console.error('Password reset email error:', err.message);
+            }
+        }
+
+        return { message: 'If an account with that email exists, a password reset link has been sent.' };
+    },
+
+    resetPassword: async(token, password) => {
+        if (!isValidResetToken(token)) {
+            throw new AppError('Invalid or expired password reset token', 400);
+        }
+        if (!password || password.length < 6) {
+            throw new AppError('Password must be at least 6 characters', 400);
+        }
+
+        const tokenHash = hashResetToken(token);
+        const user = await User.findOne({
+            passwordResetToken: tokenHash,
+            passwordResetExpires: { $gt: new Date() }
+        }).select('+password');
+
+        if (!user) {
+            throw new AppError('Invalid or expired password reset token', 400);
+        }
+
+        user.password = await hashPassword(password);
+        // Single use: invalidate token immediately
+        user.passwordResetToken = undefined;
+        user.passwordResetExpires = undefined;
+        await user.save();
+
+        return { message: 'Password successfully reset. You can now login.' };
     }
 };

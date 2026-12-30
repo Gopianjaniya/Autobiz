@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
-import { Invitation, hashInvitationToken } from './invitation.model.js';
+import { Invitation, hashInvitationToken, isValidInvitationToken } from './invitation.model.js';
 import { Workspace } from '../workspaces/workspace.model.js';
 import { Membership } from '../workspaces/membership.model.js';
 import { User } from '../users/user.model.js';
@@ -49,13 +49,41 @@ export const getDefaultPermissionsForCategory = (category, role) => {
 };
 
 export const invitationService = {
-    createInvitation: async({ workspaceId, email, name, category, role, permissions, invitedBy }) => {
+    createInvitation: async({ workspaceId, email, name, category, role, permissions, invitedBy, actorRole, actorPermissions }) => {
         if (!workspaceId) throw new AppError('Workspace context is required', 400);
         if (!email) throw new AppError('Employee email is required', 400);
 
+        // --- Role & permission authorization on the server ---
+        const ALLOWED_INVITE_ROLES = ['admin', 'editor', 'viewer', 'member', 'sales', 'support', 'delivery', 'employee', 'manager'];
+        const requestedRole = String(role || 'sales').toLowerCase();
+        if (!ALLOWED_INVITE_ROLES.includes(requestedRole)) {
+            throw new AppError(`Invalid role: '${role}' cannot be assigned via invitation`, 400);
+        }
+
+        const isOwnerActor = actorRole === 'owner';
+        if (actorRole !== undefined && !isOwnerActor) {
+            // Non-owners may never create owners/admins and may not exceed their own permissions
+            if (['owner', 'admin'].includes(requestedRole)) {
+                throw new AppError('Forbidden: Only the workspace owner can invite owner or admin roles', 403);
+            }
+        }
+
+        if (actorPermissions !== undefined && !isOwnerActor) {
+            const actorPerms = Array.isArray(actorPermissions) ? actorPermissions : [];
+            if (!actorPerms.includes('*')) {
+                const granted = Array.isArray(permissions) && permissions.length > 0
+                    ? permissions
+                    : getDefaultPermissionsForCategory(category || 'Sales', requestedRole);
+                const excessive = granted.filter((p) => !actorPerms.includes(p));
+                if (excessive.length > 0) {
+                    throw new AppError(`Forbidden: Cannot grant permissions you do not hold (${excessive.join(', ')})`, 403);
+                }
+            }
+        }
+
         const cleanEmail = email.toLowerCase().trim();
         const selectedCategory = category || 'Sales';
-        const selectedRole = role || selectedCategory.toLowerCase();
+        const selectedRole = requestedRole;
         const grantedPermissions = permissions && Array.isArray(permissions) && permissions.length > 0
             ? permissions
             : getDefaultPermissionsForCategory(selectedCategory, selectedRole);
@@ -95,7 +123,6 @@ export const invitationService = {
             role: selectedRole,
             permissions: grantedPermissions,
             tokenHash,
-            token: rawToken, // For in-memory doc compatibility
             status: 'pending',
             invitedBy,
             expiresAt
@@ -128,12 +155,17 @@ export const invitationService = {
     },
 
     validateInvitation: async(rawToken) => {
-        if (!rawToken) throw new AppError('Invitation token is required', 400);
+        if (typeof rawToken !== 'string' || !rawToken.trim()) {
+            throw new AppError('Invitation token is required', 400);
+        }
+        if (!isValidInvitationToken(rawToken)) {
+            throw new AppError('Invalid invitation link. Please request a new invite from the organization owner.', 404);
+        }
 
         const hashed = hashInvitationToken(rawToken);
-        const invitation = await Invitation.findOne({
-            $or: [{ tokenHash: hashed }, { token: rawToken }]
-        })
+        const invitation = await Invitation.findOne(
+            { tokenHash: hashed }
+        )
         .populate('workspaceId', 'name slug logo')
         .populate('invitedBy', 'name email');
 
@@ -170,13 +202,18 @@ export const invitationService = {
     },
 
     acceptInvitation: async(rawToken, userId) => {
-        if (!rawToken) throw new AppError('Invitation token is required', 400);
+        if (typeof rawToken !== 'string' || !rawToken.trim()) {
+            throw new AppError('Invitation token is required', 400);
+        }
         if (!userId) throw new AppError('Authentication required to accept invitation', 401);
+        if (!isValidInvitationToken(rawToken)) {
+            throw new AppError('Invalid or expired invitation', 404);
+        }
 
         const hashed = hashInvitationToken(rawToken);
-        const invitation = await Invitation.findOne({
-            $or: [{ tokenHash: hashed }, { token: rawToken }]
-        }).populate('workspaceId', 'name slug');
+        const invitation = await Invitation.findOne(
+            { tokenHash: hashed }
+        ).populate('workspaceId', 'name slug');
 
         if (!invitation) {
             throw new AppError('Invalid or expired invitation', 404);
@@ -252,13 +289,18 @@ export const invitationService = {
     },
 
     acceptAndRegister: async({ rawToken, name, password }) => {
-        if (!rawToken) throw new AppError('Invitation token is required', 400);
+        if (typeof rawToken !== 'string' || !rawToken.trim()) {
+            throw new AppError('Invitation token is required', 400);
+        }
         if (!name || !password) throw new AppError('Name and password are required', 400);
+        if (!isValidInvitationToken(rawToken)) {
+            throw new AppError('Invalid invitation token', 404);
+        }
 
         const hashed = hashInvitationToken(rawToken);
-        const invitation = await Invitation.findOne({
-            $or: [{ tokenHash: hashed }, { token: rawToken }]
-        }).populate('workspaceId', 'name slug');
+        const invitation = await Invitation.findOne(
+            { tokenHash: hashed }
+        ).populate('workspaceId', 'name slug');
 
         if (!invitation) throw new AppError('Invalid invitation token', 404);
         if (invitation.status === 'accepted') throw new AppError('This invitation has already been accepted', 409);
@@ -340,7 +382,6 @@ export const invitationService = {
         const tokenHash = hashInvitationToken(rawToken);
 
         invitation.tokenHash = tokenHash;
-        invitation.token = rawToken;
         invitation.status = 'pending';
         invitation.expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000);
         invitation.invitedBy = requestedBy;
@@ -385,7 +426,6 @@ export const invitationService = {
         // Regenerate secure token to safely return raw link without storing in plain text
         const rawToken = crypto.randomBytes(32).toString('hex');
         invitation.tokenHash = hashInvitationToken(rawToken);
-        invitation.token = rawToken;
         invitation.expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000);
         await invitation.save();
 
@@ -400,7 +440,7 @@ export const invitationService = {
     listByWorkspace: async(workspaceId) => {
         if (!workspaceId) throw new AppError('Workspace context is required', 400);
         return await Invitation.find({ workspaceId })
-            .select('-tokenHash -token')
+            .select('-tokenHash')
             .populate('invitedBy', 'name email')
             .sort({ createdAt: -1 });
     }

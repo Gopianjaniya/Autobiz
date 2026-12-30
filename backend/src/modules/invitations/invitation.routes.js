@@ -5,6 +5,7 @@ import { requireWorkspace } from '../../middleware/requireWorkspace.js';
 import { authorize } from '../../middleware/authorize.js';
 import { PERMISSIONS } from '../../security/permissions.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
+import { invitationRateLimiter } from '../../middleware/rateLimiter.js';
 
 const router = Router();
 
@@ -13,19 +14,22 @@ const router = Router();
 // ==========================================
 
 // 1. Verify invitation token (via query param or URL param)
-router.get('/verify', asyncHandler(async(req, res) => {
-    const token = req.query.token || req.query.code;
-    const details = await invitationService.validateInvitation(token);
+router.get('/verify', invitationRateLimiter, asyncHandler(async(req, res) => {
+    const rawToken = Array.isArray(req.query.token) ? req.query.token[0] : (req.query.token || req.query.code);
+    if (typeof rawToken !== 'string' || !rawToken.trim()) {
+        return res.status(400).json({ status: 'fail', message: 'Invitation token is required' });
+    }
+    const details = await invitationService.validateInvitation(rawToken);
     res.status(200).json({ status: 'success', data: details });
 }));
 
-router.get('/validate/:token', asyncHandler(async(req, res) => {
+router.get('/validate/:token', invitationRateLimiter, asyncHandler(async(req, res) => {
     const details = await invitationService.validateInvitation(req.params.token);
     res.status(200).json({ status: 'success', data: details });
 }));
 
 // 2. Accept and Register (New Employee Signup)
-router.post('/accept-register', asyncHandler(async(req, res) => {
+router.post('/accept-register', invitationRateLimiter, asyncHandler(async(req, res) => {
     const { token, name, password } = req.body;
     const result = await invitationService.acceptAndRegister({
         rawToken: token,
@@ -36,7 +40,7 @@ router.post('/accept-register', asyncHandler(async(req, res) => {
 }));
 
 // 3. Accept for logged-in user
-router.post('/accept', authenticate, asyncHandler(async(req, res) => {
+router.post('/accept', invitationRateLimiter, authenticate, asyncHandler(async(req, res) => {
     const { token } = req.body;
     const result = await invitationService.acceptInvitation(token, req.user._id);
     res.status(200).json({ status: 'success', data: result });
@@ -56,7 +60,9 @@ router.post('/', authorize(PERMISSIONS.WORKSPACE_INVITE), asyncHandler(async(req
         category: req.body.category || req.body.department || 'Sales',
         role: req.body.role || 'sales',
         permissions: req.body.permissions,
-        invitedBy: req.user._id
+        invitedBy: req.user._id,
+        actorRole: req.workspaceRole || req.membership?.role,
+        actorPermissions: req.membership?.permissions
     });
     res.status(201).json({ status: 'success', data: { invitation } });
 }));

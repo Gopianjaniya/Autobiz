@@ -9,7 +9,8 @@ export const createWorkspaceSchema = {
 export const updateWorkspaceSchema = {
     body: z.object({
         name: z.string().min(2).optional(),
-        plan: z.enum(['free', 'pro', 'enterprise']).optional(),
+        // NOTE: 'plan' is intentionally NOT accepted here — plan changes never go through this API,
+        // and in the service layer it is stripped before the DB update.
         settings: z.object({
             aiModel: z.string().optional(),
             executionLimitPerDay: z.number().optional(),

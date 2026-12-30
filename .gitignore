@@ -26,6 +26,11 @@ build/
 .env.local
 **/.env.local
 **/.env.*.local
+
+# --- Example env templates (placeholders only, safe to commit) ---
+!backend/.env.example
+!frontend/.env.example
+!.env.example
 .jwt
 **/.jwt
 *.jwt

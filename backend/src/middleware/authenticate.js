@@ -42,12 +42,8 @@ export const authenticate = asyncHandler(async(req, res, next) => {
         return next(new AppError('The user belonging to this token no longer exists.', 401));
     }
 
-    if (currentUser.status === 'pending') {
-        return next(new AppError('Your account is awaiting Owner approval.', 403));
-    }
-    if (currentUser.isActive === false || currentUser.status === 'inactive') {
-        return next(new AppError('403 Forbidden: Your workspace access has been revoked.', 403));
-    }
+    // Workspace access (pending approval / revoked membership) is enforced per-workspace
+    // in requireWorkspace + authorize, never as a global account lock.
 
     req.user = currentUser;
     next();

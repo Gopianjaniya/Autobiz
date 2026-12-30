@@ -10,7 +10,7 @@ const assertOwner = async (workspaceId, currentUserId) => {
     const ws = await Workspace.findById(workspaceId);
     if (!ws) throw new AppError('Workspace not found', 404);
     const isWsOwner = ws.ownerId && ws.ownerId.toString() === currentUserId.toString();
-    const membership = await Membership.findOne({ workspaceId, userId: currentUserId });
+    const membership = await Membership.findOne({ workspaceId, userId: currentUserId, membershipStatus: 'active' });
     const role = membership?.role || (isWsOwner ? 'owner' : null);
     if (role !== 'owner' && role !== 'admin') {
         throw new AppError('Forbidden: Only the workspace Owner can manage team access', 403);
@@ -68,8 +68,8 @@ export const teamService = {
             throw new AppError('Cannot deactivate the workspace Owner', 400);
         }
 
-        // Soft-deactivate user account (history keeps their name)
-        await User.findByIdAndUpdate(membership.userId, { $set: { status: 'inactive', isActive: false } });
+        // Workspace-scoped deactivation: set Membership.membershipStatus = 'revoked'.
+        // Do NOT flip the global User account to inactive — they may belong to other workspaces.
         membership.membershipStatus = 'revoked';
         await membership.save();
 
@@ -102,7 +102,7 @@ export const teamService = {
         const category = allowed.includes(department) ? department : membership.category || 'General';
         const role = membership.role === 'manager' ? 'manager' : 'employee';
 
-        await User.findByIdAndUpdate(membership.userId, { $set: { status: 'active', isActive: true } });
+        // Reactivation is workspace-scoped only; never globally re-enable a user account
         membership.membershipStatus = 'active';
         membership.category = category;
         membership.role = role;

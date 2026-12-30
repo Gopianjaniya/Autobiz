@@ -27,23 +27,26 @@ export const authController = {
     }),
 
     forgotPassword: asyncHandler(async(req, res) => {
+        const result = await authService.forgotPassword(req.body.email);
         res.status(200).json({
             status: 'success',
-            message: 'Password reset instructions sent to your email.'
+            message: result.message
         });
     }),
 
     resetPassword: asyncHandler(async(req, res) => {
+        const result = await authService.resetPassword(req.body.token, req.body.password);
         res.status(200).json({
             status: 'success',
-            message: 'Password successfully reset. You can now login.'
+            message: result.message
         });
     }),
 
+    // Email verification is not implemented yet; do not pretend it succeeded.
     verifyEmail: asyncHandler(async(req, res) => {
-        res.status(200).json({
-            status: 'success',
-            message: 'Email successfully verified.'
+        res.status(501).json({
+            status: 'fail',
+            message: 'Email verification is not available. Contact your workspace owner.'
         });
     })
 };

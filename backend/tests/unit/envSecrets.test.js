@@ -40,8 +40,47 @@ describe('Production secret validation (config/env.js)', () => {
         NODE_ENV: 'production',
         JWT_SECRET: VALID_JWT,
         ENCRYPTION_KEY: VALID_ENC,
+        CORS_ORIGIN: 'https://app.example.com',
+        FRONTEND_URL: 'https://app.example.com',
       }),
     );
+  });
+
+  it('validateEnv throws in production when CORS_ORIGIN is missing or empty', () => {
+    for (const cors of [undefined, '', '   ']) {
+      assert.throws(
+        () =>
+          validateEnv({
+            NODE_ENV: 'production',
+            JWT_SECRET: VALID_JWT,
+            ENCRYPTION_KEY: VALID_ENC,
+            FRONTEND_URL: 'https://app.example.com',
+            CORS_ORIGIN: cors,
+          }),
+        /CORS_ORIGIN/,
+      );
+    }
+  });
+
+  it('validateEnv throws in production when FRONTEND_URL is missing or empty', () => {
+    for (const front of [undefined, '', '  ']) {
+      assert.throws(
+        () =>
+          validateEnv({
+            NODE_ENV: 'production',
+            JWT_SECRET: VALID_JWT,
+            ENCRYPTION_KEY: VALID_ENC,
+            CORS_ORIGIN: 'https://app.example.com',
+            FRONTEND_URL: front,
+          }),
+        /FRONTEND_URL/,
+      );
+    }
+  });
+
+  it('development and test do not require CORS_ORIGIN / FRONTEND_URL', () => {
+    assert.doesNotThrow(() => validateEnv({ NODE_ENV: 'development' }));
+    assert.doesNotThrow(() => validateEnv({ NODE_ENV: 'test' }));
   });
 
   it('validateEnv throws in production when JWT_SECRET is missing', () => {
@@ -171,11 +210,56 @@ describe('Production secret validation (config/env.js)', () => {
     const result = runProductionBoot({
       JWT_SECRET: VALID_JWT,
       ENCRYPTION_KEY: VALID_ENC,
+      CORS_ORIGIN: 'https://app.example.com',
+      FRONTEND_URL: 'https://app.example.com',
     });
     assert.equal(
       result.status,
       0,
       `process should import env.js cleanly, stderr: ${result.stderr}`,
     );
+  });
+
+  it('production startup process refuses to start without CORS_ORIGIN or FRONTEND_URL', () => {
+    const missingCors = runProductionBoot({
+      JWT_SECRET: VALID_JWT,
+      ENCRYPTION_KEY: VALID_ENC,
+      CORS_ORIGIN: '',
+      FRONTEND_URL: 'https://app.example.com',
+    });
+    assert.notEqual(missingCors.status, 0);
+    assert.match(missingCors.stderr, /CORS_ORIGIN/);
+
+    const missingFront = runProductionBoot({
+      JWT_SECRET: VALID_JWT,
+      ENCRYPTION_KEY: VALID_ENC,
+      CORS_ORIGIN: 'https://app.example.com',
+      FRONTEND_URL: '',
+    });
+    assert.notEqual(missingFront.status, 0);
+    assert.match(missingFront.stderr, /FRONTEND_URL/);
+  });
+
+  it('server refuses to start when hosted with NODE_ENV unset', () => {
+    const env = {
+      ...process.env,
+      NODE_ENV: '',
+      RENDER: 'true',
+      REFUSE_DEFAULT_NODE_ENV: 'true',
+      MONGODB_URI: 'mongodb://127.0.0.1:1/none',
+    };
+    delete env.NODE_ENV;
+    const result = spawnSync(process.execPath, ['src/server.js'], {
+      cwd: BACKEND_ROOT,
+      env,
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    assert.notEqual(
+      result.status,
+      0,
+      'server must exit non-zero without NODE_ENV',
+    );
+    assert.match(result.stderr + result.stdout, /NODE_ENV is not set/);
   });
 });

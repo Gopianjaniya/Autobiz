@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { AppError } from '../../utils/AppError.js';
 import { logger } from '../../config/logger.js';
+import { safeFetch } from '../../security/safeHttpClient.js';
 
 const WIDTH = 1080;
 const HEIGHT = 1920;
@@ -15,7 +16,8 @@ const CARD_H = 700;
 export async function fetchImageAsBuffer(url) {
     if (!url || !/^https?:\/\//i.test(url)) return null;
     try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+        // SSRF-hardened fetch (blocks private/link-local targets and unsafe redirects)
+        const res = await safeFetch(url, { timeout: 10000 });
         if (!res.ok) return null;
         const contentType = res.headers.get('content-type') || '';
         if (!contentType.startsWith('image/')) return null;

@@ -15,7 +15,8 @@ export const authorize = (requiredPermission) => {
             if (!effectiveRole && req.workspaceId) {
                 const membership = await Membership.findOne({
                     workspaceId: req.workspaceId,
-                    userId: req.user._id
+                    userId: req.user._id,
+                    membershipStatus: 'active'
                 });
                 if (membership) {
                     effectiveRole = membership.role;

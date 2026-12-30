@@ -47,6 +47,14 @@ export const requireWorkspace = async(req, res, next) => {
             return next(new AppError('Forbidden: You are not a member of this workspace', 403));
         }
 
+        // Membership status is workspace-scoped: only active members may access this workspace
+        if (membership.membershipStatus && membership.membershipStatus !== 'active') {
+            const msg = membership.membershipStatus === 'revoked'
+                ? 'Forbidden: Your access to this workspace has been revoked'
+                : 'Forbidden: Your membership in this workspace is not active';
+            return next(new AppError(msg, 403));
+        }
+
         // Attach verified, trusted workspace and membership context
         req.workspace = workspace;
         req.workspaceId = workspace._id.toString();

@@ -5,6 +5,13 @@ export const hashInvitationToken = (token) => {
     return crypto.createHash('sha256').update(String(token)).digest('hex');
 };
 
+// Invitation tokens are opaque random hex strings (16-256 chars), never query operators
+const TOKEN_PATTERN = /^[a-f0-9]{16,256}$/i;
+
+export const isValidInvitationToken = (token) => {
+    return typeof token === 'string' && TOKEN_PATTERN.test(token);
+};
+
 const invitationSchema = new mongoose.Schema({
     workspaceId: {
         type: mongoose.Schema.Types.ObjectId,
@@ -46,11 +53,6 @@ const invitationSchema = new mongoose.Schema({
         unique: true,
         index: true
     },
-    // Backwards compatibility field for legacy tests/records
-    token: {
-        type: String,
-        select: false
-    },
     status: {
         type: String,
         enum: ['pending', 'accepted', 'declined', 'expired', 'revoked'],
@@ -78,15 +80,7 @@ const invitationSchema = new mongoose.Schema({
     timestamps: true
 });
 
-// Middleware to transparently intercept queries by raw token
-invitationSchema.pre(['find', 'findOne', 'findOneAndUpdate', 'countDocuments'], function() {
-    const filter = this.getFilter();
-    if (filter && filter.token && !filter.tokenHash) {
-        const hashed = hashInvitationToken(filter.token);
-        const raw = filter.token;
-        delete filter.token;
-        filter.$or = [{ tokenHash: hashed }, { token: raw }];
-    }
-});
+// No middleware: every lookup must use an explicitly hashed tokenHash string.
+// The raw token is never stored, so legacy { token: ... } queries cannot resolve anything.
 
 export const Invitation = mongoose.model('Invitation', invitationSchema);

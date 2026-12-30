@@ -3,7 +3,14 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Capture whether NODE_ENV was explicitly provided by the process environment (not .env)
+const NODE_ENV_FROM_ENVIRONMENT = Boolean((process.env.NODE_ENV || '').trim());
+const HOSTED_FROM_ENVIRONMENT = Boolean(
+    (process.env.RENDER || process.env.RENDER_EXTERNAL_URL || process.env.PORT || process.env.DYNO || process.env.K_SERVICE || process.env.WEBSITE_INSTANCE_ID || process.env.REFUSE_DEFAULT_NODE_ENV)
+);
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+export const nodeEnvWasExplicit = NODE_ENV_FROM_ENVIRONMENT;
+export const hostedEnvDetected = HOSTED_FROM_ENVIRONMENT;
 
 const DEFAULT_JWT_SECRET = 'flowmind-default-jwt-secret-key-32-chars-min';
 const DEFAULT_ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -34,6 +41,16 @@ export function validateEnv(rawEnv = process.env) {
         throw new Error(
             'Production config error: ENCRYPTION_KEY must be set to a unique 64-character hex string (default key refused).'
         );
+    }
+
+    const corsOrigin = (rawEnv.CORS_ORIGIN || '').trim();
+    if (!corsOrigin) {
+        throw new Error('Production config error: CORS_ORIGIN is required in production.');
+    }
+
+    const frontendUrl = (rawEnv.FRONTEND_URL || '').trim();
+    if (!frontendUrl) {
+        throw new Error('Production config error: FRONTEND_URL is required in production.');
     }
 }
 

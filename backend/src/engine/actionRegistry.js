@@ -27,26 +27,44 @@ export const actionRegistry = {
 
 // Built-in Actions
 actionRegistry.register('send_email', async(config = {}, context = {}) => {
-    logger.info(`[Action: send_email] Sending to: ${config.recipient || context.email}`);
-    return { delivered: true, recipient: config.recipient || context.email };
+    const { emailProvider } = await import('../integrations/email.provider.js');
+    const recipient = config.recipient || context.email || context.webhookPayload?.email;
+    logger.info(`[Action: send_email] Sending to: ${recipient}`);
+    if (!recipient) {
+        throw new Error('send_email action requires a recipient email address');
+    }
+
+    const subject = config.subject || 'AutoBiz workflow notification';
+    const bodyText = config.body || config.text || config.message || 'Your workflow run completed.';
+    const result = await emailProvider.sendEmail({
+        to: recipient,
+        subject,
+        text: bodyText,
+        html: config.html || `<p>${String(bodyText).replace(/</g, '&lt;')}</p>`
+    });
+    return { delivered: Boolean(result.success), recipient, messageId: result.messageId || null };
 });
 
 actionRegistry.register('http_request', async(config = {}, context = {}) => {
     logger.info(`[Action: http_request] Requesting: ${config.url}`);
     if (!config.url) throw new Error('HTTP Request requires a URL');
 
-    // Simulation / Real execution
+    // Real execution — transport failures AND non-2xx responses are reported as failures
+    let res;
     try {
-        const res = await safeFetch(config.url, {
+        res = await safeFetch(config.url, {
             method: config.method || 'GET',
             headers: config.headers || {},
             body: config.body ? JSON.stringify(config.body) : undefined
         });
-        const text = await res.text();
-        return { status: res.status, data: text.slice(0, 500) };
     } catch (err) {
-        return { simulated: true, error: err.message, status: 200 };
+        throw new Error(`HTTP Request failed: ${err.message}`);
     }
+    const text = await res.text();
+    if (!res.ok) {
+        throw new Error(`HTTP Request failed with status ${res.status}: ${text.slice(0, 200)}`);
+    }
+    return { status: res.status, ok: true, data: text.slice(0, 500) };
 });
 
 actionRegistry.register('create_task', async(config = {}, context = {}) => {

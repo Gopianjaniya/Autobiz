@@ -26,7 +26,7 @@ export const workspaceService = {
     },
 
     getAllForUser: async(userId) => {
-        let memberships = await Membership.find({ userId }).populate('workspaceId');
+        let memberships = await Membership.find({ userId, membershipStatus: 'active' }).populate('workspaceId');
         let validMemberships = memberships.filter((m) => m.workspaceId != null);
 
         // Self-heal: If user is owner of workspaces but membership was missing
@@ -69,7 +69,7 @@ export const workspaceService = {
             throw new AppError('Workspace not found', 404);
         }
 
-        const membership = await Membership.findOne({ workspaceId, userId });
+        const membership = await Membership.findOne({ workspaceId, userId, membershipStatus: 'active' });
         if (!membership) {
             throw new AppError('Forbidden: You do not have access to this workspace', 403);
         }
@@ -84,12 +84,12 @@ export const workspaceService = {
             throw new AppError('Workspace not found', 404);
         }
 
-        const membership = await Membership.findOne({ workspaceId, userId });
+        const membership = await Membership.findOne({ workspaceId, userId, membershipStatus: 'active' });
         if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) {
             throw new AppError('Forbidden: Only workspace owners and admins can update workspace settings', 403);
         }
 
-        const { _id, ownerId, createdAt, updatedAt, ...allowedData } = data;
+        const { _id, ownerId, plan: _plan, createdAt, updatedAt, ...allowedData } = data;
 
         // Normalize the business WhatsApp number ('+91 87709 15122' -> '+918770915122')
         if (allowedData.storeSettings?.whatsappNumber) {
@@ -108,7 +108,7 @@ export const workspaceService = {
             throw new AppError('Workspace not found', 404);
         }
 
-        const membership = await Membership.findOne({ workspaceId, userId });
+        const membership = await Membership.findOne({ workspaceId, userId, membershipStatus: 'active' });
         if (!membership) {
             throw new AppError('Forbidden: Access denied to this workspace', 403);
         }
@@ -187,9 +187,10 @@ export const workspaceService = {
             };
         }
 
-        // Mark the applicant as pending so they can never appear in the staff table
-        // and cannot log in to any dashboard until the Owner approves.
-        await User.findByIdAndUpdate(userId, { $set: { status: 'pending' } });
+        // A pending join request is tracked via the JoinRequest record for this workspace only.
+        // Do NOT mark the user's account pending/inactive — that would lock them out of every
+        // other workspace they belong to.
+        await User.findByIdAndUpdate(userId, { $set: { status: 'active', isActive: true } });
 
         joinReq = await JoinRequest.create({
             workspaceId: ws._id,
@@ -231,7 +232,7 @@ export const workspaceService = {
     },
 
     listJoinRequests: async(workspaceId, currentUserId) => {
-        let membership = await Membership.findOne({ workspaceId, userId: currentUserId });
+        let membership = await Membership.findOne({ workspaceId, userId: currentUserId, membershipStatus: 'active' });
         if (!membership) {
             const ws = await Workspace.findById(workspaceId);
             if (ws && ws.ownerId && ws.ownerId.toString() === currentUserId.toString()) {
@@ -248,7 +249,7 @@ export const workspaceService = {
     },
 
     approveJoinRequest: async(workspaceId, requestId, currentUserId, { role, category, permissions } = {}) => {
-        let membership = await Membership.findOne({ workspaceId, userId: currentUserId });
+        let membership = await Membership.findOne({ workspaceId, userId: currentUserId, membershipStatus: 'active' });
         if (!membership) {
             const ws = await Workspace.findById(workspaceId);
             if (ws && ws.ownerId && ws.ownerId.toString() === currentUserId.toString()) {
@@ -299,8 +300,8 @@ export const workspaceService = {
         joinReq.reviewedAt = new Date();
         await joinReq.save();
 
-        // Activate the applicant so they can log in immediately
-        await User.findByIdAndUpdate(joinReq.userId, { $set: { status: 'active', isActive: true, role: 'employee' } });
+        // Membership itself activates workspace access for the approved applicant.
+        // The global User account is not locked or role-overwritten by a single workspace.
 
         return {
             request: joinReq,
@@ -309,7 +310,7 @@ export const workspaceService = {
     },
 
     rejectJoinRequest: async(workspaceId, requestId, currentUserId, { reason = '' } = {}) => {
-        let membership = await Membership.findOne({ workspaceId, userId: currentUserId });
+        let membership = await Membership.findOne({ workspaceId, userId: currentUserId, membershipStatus: 'active' });
         if (!membership) {
             const ws = await Workspace.findById(workspaceId);
             if (ws && ws.ownerId && ws.ownerId.toString() === currentUserId.toString()) {
@@ -329,8 +330,8 @@ export const workspaceService = {
         joinReq.reviewedAt = new Date();
         await joinReq.save();
 
-        // Block login for rejected applicants
-        await User.findByIdAndUpdate(joinReq.userId, { $set: { status: 'inactive' } });
+        // Block login only for the rejected workspace via the JoinRequest status; the user's
+        // account stays usable for any other workspace.
 
         return { request: joinReq };
     }
