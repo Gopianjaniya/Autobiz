@@ -3,8 +3,7 @@ import { env } from './env.js';
 const DEV_FALLBACK_ORIGINS = [
     'http://localhost:5173',
     'http://localhost:3000',
-    'http://127.0.0.1:5173',
-    'http://192.168.29.29:5173'
+    'http://127.0.0.1:5173'
 ];
 
 function normalizeOrigin(origin) {
@@ -26,7 +25,17 @@ export const corsOptions = {
             ? envOrigins
             : [...new Set([...envOrigins, ...DEV_FALLBACK_ORIGINS])];
 
-        if (!isProd || allowed.includes(normalizeOrigin(origin))) {
+        // In dev, also allow any LAN/loopback private IP on the dev ports so
+        // the phone/other devices on the same network can hit the API when the
+        // dev machine's IP changes (e.g. DHCP). Production stays strict.
+        const normalized = normalizeOrigin(origin);
+        const isPrivateDevOrigin =
+            !isProd &&
+            /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(:\d+)?$/i.test(
+                normalized
+            );
+
+        if (isPrivateDevOrigin || !isProd || allowed.includes(normalized)) {
             return callback(null, true);
         }
 

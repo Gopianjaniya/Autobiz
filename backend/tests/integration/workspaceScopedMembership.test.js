@@ -11,6 +11,8 @@ import { Membership } from '../../src/modules/workspaces/membership.model.js';
 import { JoinRequest } from '../../src/modules/workspaces/joinRequest.model.js';
 import { teamService } from '../../src/modules/team/team.service.js';
 import { workspaceService } from '../../src/modules/workspaces/workspace.service.js';
+import { authService } from '../../src/modules/auth/auth.service.js';
+import { resolveRoleScope } from '../../src/modules/tasks/task.service.js';
 import { hashPassword } from '../../src/security/password.js';
 
 let server;
@@ -293,5 +295,112 @@ describe('Workspace-scoped membership status (no cross-workspace lockout)', () =
       'active',
       'rejecting join request must not set account inactive',
     );
+  });
+
+  it('revoked owner cannot resurrect access: team management, join-request management, workspace list', async () => {
+    const suffix = Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+    const owner = await User.create({
+      name: 'Revoked Owner',
+      email: `revoked.owner.${suffix}@scope.autobiz.test`,
+      password: await hashPassword('hashedpassword123'),
+      role: 'owner',
+    });
+    createdUserIds.push(owner._id);
+
+    const ws = await Workspace.create({
+      name: 'Revoked Owner WS',
+      slug: `revoked-owner-${suffix}`,
+      ownerId: owner._id,
+    });
+    createdWorkspaceIds.push(ws._id);
+
+    await Membership.create({
+      workspaceId: ws._id,
+      userId: owner._id,
+      role: 'owner',
+      category: 'Operations',
+      permissions: ['*'],
+      membershipStatus: 'revoked',
+    });
+
+    // Team management must reject the revoked owner (no ownerId fallback)
+    await assert.rejects(
+      () => teamService.list(ws._id.toString(), owner._id.toString()),
+      /Forbidden/,
+      'revoked owner must not manage team',
+    );
+
+    // Join-request management must reject the revoked owner too
+    await assert.rejects(
+      () => workspaceService.listJoinRequests(ws._id.toString(), owner._id.toString()),
+      /Forbidden/,
+      'revoked owner must not list join requests',
+    );
+
+    // Workspace list must not re-create an active membership for the revoked owner
+    const list = await workspaceService.getAllForUser(owner._id.toString());
+    assert.strictEqual(list.length, 0, 'revoked owner gets no workspaces back');
+    const activeAfter = await Membership.findOne({
+      workspaceId: ws._id,
+      userId: owner._id,
+      membershipStatus: 'active',
+    });
+    assert.strictEqual(activeAfter, null, 'no active membership was auto-created');
+  });
+
+  it('resolveRoleScope: global role never elevates; missing role context is not an employee', () => {
+    // Global owner in another org, workspace role employee -> restricted
+    const employee = resolveRoleScope({ userRole: 'sales', globalRole: 'owner', userDepartment: 'Sales' });
+    assert.strictEqual(employee.isOwnerOrAdmin, false);
+    assert.strictEqual(employee.isEmployee, true);
+    assert.strictEqual(employee.effectiveDept, 'Sales');
+
+    // Global admin with no workspace role -> internal/service call, no employee scoping
+    const service = resolveRoleScope({ userRole: null, globalRole: 'admin' });
+    assert.strictEqual(service.isOwnerOrAdmin, false);
+    assert.strictEqual(service.isEmployee, false);
+
+    // Workspace owner -> full access
+    const owner = resolveRoleScope({ userRole: 'owner', globalRole: 'employee' });
+    assert.strictEqual(owner.isOwnerOrAdmin, true);
+    assert.strictEqual(owner.isEmployee, false);
+  });
+
+  it('login does not mint a new workspace for an owner whose own workspace membership was revoked', async () => {
+    const suffix = Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+    const owner = await User.create({
+      name: 'Login Revoked Owner',
+      email: `login.revoked.${suffix}@scope.autobiz.test`,
+      password: await hashPassword('hashedpassword123'),
+      role: 'owner',
+      status: 'active',
+    });
+    const ws = await Workspace.create({
+      name: 'Login Revoked WS',
+      slug: `login-revoked-${suffix}`,
+      ownerId: owner._id,
+    });
+    createdUserIds.push(owner._id);
+    createdWorkspaceIds.push(ws._id);
+    await Membership.create({
+      workspaceId: ws._id,
+      userId: owner._id,
+      role: 'owner',
+      category: 'Operations',
+      permissions: ['*'],
+      membershipStatus: 'revoked',
+    });
+
+    const result = await authService.login({
+      email: owner.email,
+      password: 'hashedpassword123',
+    });
+    assert.ok(result.token, 'login itself still succeeds');
+    assert.strictEqual(result.workspace, null, 'revoked owner must not get a workspace on login');
+    const active = await Membership.findOne({
+      userId: owner._id,
+      membershipStatus: 'active',
+    });
+    assert.strictEqual(active, null, 'no new active membership created');
   });
 });

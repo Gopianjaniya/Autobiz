@@ -42,7 +42,9 @@ const workspaceSchema = new mongoose.Schema({
         tagline: { type: String, default: '', maxlength: 160 },
         location: { type: String, default: '', maxlength: 120 },
         logoUrl: { type: String, default: '' },
-        whatsappNumber: { type: String, default: '' } // with country code, e.g. +919876543210
+        whatsappNumber: { type: String, default: '' }, // with country code, e.g. +919876543210
+        // Meta Cloud API phone_number_id mapped to this workspace (for tenant isolation of webhooks)
+        whatsappPhoneNumberId: { type: String, default: '' }
     },
     // Instagram & Facebook 24-Hour Auto-Story Scheduler settings
     autoStorySettings: {

@@ -7,6 +7,7 @@ import { AppError } from '../../utils/AppError.js';
 import { Workspace } from '../workspaces/workspace.model.js';
 import { Membership } from '../workspaces/membership.model.js';
 import { JoinRequest } from '../workspaces/joinRequest.model.js';
+import { sanitizeWorkspaceForClient } from '../workspaces/workspace.service.js';
 import { User } from '../users/user.model.js';
 import { emailProvider } from '../../integrations/email.provider.js';
 
@@ -16,13 +17,18 @@ const hashResetToken = (token) => crypto.createHash('sha256').update(String(toke
 const isValidResetToken = (token) => typeof token === 'string' && /^[a-f0-9]{16,256}$/i.test(token);
 
 export const authService = {
-    register: async({ name, email, password, phone, role }) => {
+    register: async({ name, email, password, phone, onboardingType }) => {
         const existing = await authRepository.findUserByEmail(email);
         if (existing) {
             throw new AppError('An account with this email already exists', 409);
         }
 
-        const userRole = role || 'owner';
+        // Registration type is derived SERVER-SIDE. Public self-registration can only
+        // ever create an owner. Staff accounts are created exclusively through the
+        // invitation (acceptEnvelope) / QR-join flow and must never own a workspace
+        // merely from self-registering. Any client-supplied `role` is ignored.
+        const userRole = 'owner';
+        void onboardingType;
         const hashedPassword = await hashPassword(password);
         const user = await authRepository.createUser({
             name,
@@ -101,7 +107,7 @@ export const authService = {
                 const wsObj = wsDoc.toObject ? wsDoc.toObject() : wsDoc;
                 workspace = {
                     ...wsObj,
-                    role: membership.role || user.role,
+                    role: membership.role || 'member',
                     category: membership.category || 'General',
                     permissions: membership.permissions || []
                 };
@@ -110,16 +116,31 @@ export const authService = {
         if (!workspace && user.role === 'owner') {
             const wsDoc = await Workspace.findOne({ ownerId: user._id });
             if (wsDoc) {
-                const wsObj = wsDoc.toObject ? wsDoc.toObject() : wsDoc;
-                workspace = {
-                    ...wsObj,
-                    role: 'owner',
-                    category: 'Operations',
-                    permissions: ['*']
-                };
+                // Never grant owner access to a workspace where this user's matching
+                // membership was explicitly revoked/suspended.
+                const blockedMembership = await Membership.findOne({
+                    workspaceId: wsDoc._id,
+                    userId: user._id,
+                    membershipStatus: { $in: ['revoked', 'suspended'] }
+                });
+                if (!blockedMembership) {
+                    const wsObj = wsDoc.toObject ? wsDoc.toObject() : wsDoc;
+                    workspace = {
+                        ...wsObj,
+                        role: 'owner',
+                        category: 'Operations',
+                        permissions: ['*']
+                    };
+                }
             }
         }
-        if (!workspace && user.role === 'owner') {
+        // Owner without any active membership: only spawn a fresh workspace if the owner
+        // is not blocked by a revoked/suspended membership for a workspace they own.
+        // Otherwise login would silently mint a new owned workspace and bypass revocation.
+        const ownerOwnsRevokedWs = (user.role === 'owner' && !workspace)
+            ? Boolean(await Membership.findOne({ userId: user._id, membershipStatus: { $in: ['revoked', 'suspended'] } }))
+            : false;
+        if (!workspace && user.role === 'owner' && !ownerOwnsRevokedWs) {
             const slug = `${user.name.toLowerCase().replace(/[^a-z0-9]/g, '-')}-workspace-${Date.now().toString().slice(-4)}`;
             const newWs = await Workspace.create({
                 name: `${user.name}'s Workspace`,
@@ -147,7 +168,7 @@ export const authService = {
         let hasRevokedMembership = false;
 
         if (!workspace) {
-            const revoked = await Membership.findOne({ userId: user._id, membershipStatus: 'revoked' });
+            const revoked = ownerOwnsRevokedWs || await Membership.findOne({ userId: user._id, membershipStatus: 'revoked' });
             if (revoked) {
                 hasRevokedMembership = true;
             } else if (user.role !== 'owner') {
@@ -155,7 +176,15 @@ export const authService = {
                     .sort({ reviewedAt: -1, createdAt: -1 });
                 if (approvedReq?.workspaceId) {
                     const wsDoc = await Workspace.findById(approvedReq.workspaceId);
-                    if (wsDoc) {
+                    // Only re-activate when there is NO revoked membership row for this
+                    // workspace — a revoked member must never get access back from a stale
+                    // approved JoinRequest.
+                    const revokedForWs = wsDoc
+                        ? await Membership.findOne({ workspaceId: wsDoc._id, userId: user._id, membershipStatus: 'revoked' })
+                        : null;
+                    if (revokedForWs) {
+                        hasRevokedMembership = true;
+                    } else if (wsDoc) {
                         const restoredCategory = approvedReq.assignedCategory || approvedReq.requestedCategory || 'Sales';
                         const restoredPerms = Array.isArray(approvedReq.assignedPermissions) ? approvedReq.assignedPermissions : [];
                         const restoredRole = approvedReq.assignedRole === 'manager' ? 'manager' : 'employee';
@@ -215,8 +244,8 @@ export const authService = {
                     slug: workspace.slug
                 } : null
             },
-            workspace,
-            workspaces: workspace ? [workspace] : [],
+            workspace: workspace ? sanitizeWorkspaceForClient(workspace) : null,
+            workspaces: workspace ? [sanitizeWorkspaceForClient(workspace)] : [],
             pendingJoinRequest,
             hasRevokedMembership
         };
@@ -235,7 +264,9 @@ export const authService = {
                 const wsObj = m.workspaceId.toObject ? m.workspaceId.toObject() : m.workspaceId;
                 return {
                     ...wsObj,
-                    role: m.role || user.role,
+                    // Workspace role always comes from the verified membership, never the
+                    // global account role (prevents cross-org privilege escalation).
+                    role: m.role || 'member',
                     category: m.category || 'General',
                     permissions: m.permissions || []
                 };
@@ -243,25 +274,45 @@ export const authService = {
 
         if (workspaces.length === 0 && user.role === 'owner') {
             let existingWs = await Workspace.findOne({ ownerId: user._id });
-            if (!existingWs) {
+            // If this owner's membership for the workspace was revoked/suspended, do not
+            // resurrect access (neither via upsert nor by silently spawning a brand-new
+            // workspace — which would leak "revoked" users back into an active account).
+            const wsHasRevocation = async(wsId) =>
+                Boolean(await Membership.findOne({ workspaceId: wsId, userId: user._id, membershipStatus: 'revoked' }));
+            let ownerBlocked = existingWs ? await wsHasRevocation(existingWs._id) : false;
+            if (ownerBlocked) {
+                existingWs = null;
+            }
+            if (ownerBlocked) {
+                // Leave workspaces empty; revoked state is reported below.
+            } else if (!existingWs) {
                 const slug = `${user.name.toLowerCase().replace(/[^a-z0-9]/g, '-')}-workspace-${Date.now().toString().slice(-4)}`;
                 existingWs = await Workspace.create({
                     name: `${user.name}'s Workspace`,
                     slug,
                     ownerId: user._id
                 });
+                await Membership.create({
+                    workspaceId: existingWs._id,
+                    userId: user._id,
+                    role: 'owner',
+                    category: 'Operations',
+                    permissions: ['*'],
+                    membershipStatus: 'active'
+                });
+            } else {
+                await Membership.findOneAndUpdate(
+                    { userId: user._id, workspaceId: existingWs._id, membershipStatus: { $nin: ['revoked', 'suspended'] } },
+                    { userId: user._id, workspaceId: existingWs._id, role: 'owner', category: 'Operations', permissions: ['*'], membershipStatus: 'active' },
+                    { upsert: true, new: true }
+                );
             }
-            await Membership.findOneAndUpdate(
-                { userId: user._id, workspaceId: existingWs._id },
-                { userId: user._id, workspaceId: existingWs._id, role: 'owner', category: 'Operations', permissions: ['*'], membershipStatus: 'active' },
-                { upsert: true, new: true }
-            );
-            workspaces = [{
+            workspaces = existingWs ? [{
                 ...existingWs.toObject(),
                 role: 'owner',
                 category: 'Operations',
                 permissions: ['*']
-            }];
+            }] : [];
         }
 
         let pendingJoinRequest = null;
@@ -275,7 +326,18 @@ export const authService = {
                     .sort({ reviewedAt: -1, createdAt: -1 });
                 if (approvedReq?.workspaceId) {
                     const wsDoc = await Workspace.findById(approvedReq.workspaceId);
-                    if (wsDoc) {
+                    if (wsDoc && await wsHasRevocation(wsDoc._id)) {
+                        hasRevokedMembership = true;
+                    } else if (wsDoc) {
+                        // Never resurrect a membership that was explicitly revoked/suspended.
+                        const blocked = await Membership.findOne({
+                            workspaceId: wsDoc._id,
+                            userId: user._id,
+                            membershipStatus: { $in: ['revoked', 'suspended'] }
+                        });
+                        if (blocked) {
+                            hasRevokedMembership = true;
+                        } else {
                         const restoredCategory = approvedReq.assignedCategory || approvedReq.requestedCategory || 'Sales';
                         const restoredPerms = Array.isArray(approvedReq.assignedPermissions) ? approvedReq.assignedPermissions : [];
                         const restoredRole = approvedReq.assignedRole === 'manager' ? 'manager' : 'employee';
@@ -298,6 +360,7 @@ export const authService = {
                             category: restoredCategory,
                             permissions: restoredPerms
                         }];
+                        }
                     }
                 }
             }
@@ -318,6 +381,7 @@ export const authService = {
         }
 
         const primaryWs = workspaces[0] || null;
+        const safeWorkspaces = workspaces.map((w) => sanitizeWorkspaceForClient(w));
         return {
             user: {
                 id: user._id,
@@ -334,7 +398,7 @@ export const authService = {
                 } : null,
                 preferences: user.preferences
             },
-            workspaces,
+            workspaces: safeWorkspaces,
             pendingJoinRequest,
             hasRevokedMembership
         };

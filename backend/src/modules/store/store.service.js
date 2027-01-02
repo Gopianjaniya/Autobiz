@@ -64,6 +64,10 @@ export const storeService = {
         if (!workspace) {
             throw new AppError('Store not found', 404);
         }
+        // A disabled storefront must NOT accept public enquiries.
+        if (workspace.storeSettings?.storeEnabled === false) {
+            throw new AppError('This storefront is currently unavailable', 404);
+        }
 
         const { name, phone, message, productId } = payload;
         if (!name || !String(name).trim()) {
@@ -129,6 +133,9 @@ export const storeService = {
         try {
             const workspace = await Workspace.findOne({ slug: String(orgSlug).toLowerCase() });
             if (!workspace) return { logged: false, reason: 'store_not_found' };
+            if (workspace.storeSettings?.storeEnabled === false) {
+                return { logged: false, reason: 'store_unavailable' };
+            }
 
             const { productId, name, phone } = payload;
             let product = null;

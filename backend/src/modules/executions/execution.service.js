@@ -31,11 +31,12 @@ export const executionService = {
             }))
         });
 
-        // Queue worker job
+        // Queue worker job — carry the VERIFIED workspaceId so the worker can
+        // tenant-scope every read/write. Never trust context.workspaceId from input.
         await workflowQueue.add({
             executionId: executionDoc._id.toString(),
             workflowId: workflow._id.toString(),
-            workflowData: workflow,
+            workspaceId: String(workflow.workspaceId || workspaceId),
             context: inputData
         });
 

@@ -30,7 +30,8 @@ export const authorize = (requiredPermission) => {
                 return next(new AppError('Forbidden: Active workspace membership required for this operation', 403));
             }
 
-            // Owner role possesses all permissions
+            // Owner has full access ONLY within the workspace they are verified owner of.
+            // (effectiveRole is derived strictly from the verified Membership above.)
             if (effectiveRole === 'owner') {
                 return next();
             }

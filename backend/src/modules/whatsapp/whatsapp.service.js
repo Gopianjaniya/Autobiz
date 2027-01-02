@@ -22,7 +22,9 @@ export const hasEnquiryChatAccess = (enquiry, { userId, userRole, globalRole, us
         globalRole,
         userDepartment
     });
-    if (isOwnerOrAdmin || !isEmployee) return true;
+    // Fail closed: only a verified owner/admin/manager workspace role bypasses the
+    // assignee + department check (no role must never mean "see everything").
+    if (isOwnerOrAdmin) return true;
 
     const enquiryDept = resolveEnquiryDepartment(enquiry.department || enquiry.category);
     const assignee = enquiry.assignedTo?._id || enquiry.assignedTo;
@@ -35,22 +37,50 @@ export const hasEnquiryChatAccess = (enquiry, { userId, userRole, globalRole, us
     return true;
 };
 
+/**
+ * Resolves the single workspace that owns the given WhatsApp Cloud API
+ * phone number id. This is the tenant-isolation anchor for incoming webhooks:
+ * a message may only be attributed to (and mutate) the workspace that owns the
+ * receiving business number.
+ *
+ * Returns a workspaceId string, or null when no unambiguous workspace is mapped.
+ */
+export const resolveWorkspaceForWhatsAppNumber = async(phoneNumberId) => {
+    const clean = String(phoneNumberId || '').trim();
+    if (!clean) return null;
+    try {
+        const ws = await Workspace.findOne({
+            'storeSettings.whatsappPhoneNumberId': clean
+        })
+            .select('_id')
+            .lean();
+        if (ws?._id) return ws._id;
+
+        // Fallback for single-number deployments: if exactly ONE workspace exists
+        // (legacy installs that haven't been mapped yet), attribute to it conservatively.
+        // With more than one workspace we refuse to guess (fail closed).
+        const workspaces = await Workspace.find().select('_id').limit(2).lean();
+        if (workspaces.length === 1) return workspaces[0]._id;
+        return null;
+    } catch (err) {
+        logger.warn(`resolveWorkspaceForWhatsAppNumber failed: ${err.message}`);
+        return null;
+    }
+};
+
 async function getOwnerAndAdminIds(workspaceId) {
     const wsObjId = new mongoose.Types.ObjectId(workspaceId);
-    const [adminMembers, ws] = await Promise.all([
-        Membership.find({
-            workspaceId: wsObjId,
-            role: { $in: ['owner', 'admin'] },
-            membershipStatus: 'active'
-        })
-            .select('userId')
-            .lean(),
-        Workspace.findById(wsObjId).select('ownerId').lean()
-    ]);
+    // Recipients are ACTIVE owner/admin memberships only. Workspace.ownerId is NOT
+    // added unconditionally: a revoked/suspended owner must not keep receiving alerts.
+    const adminMembers = await Membership.find({
+        workspaceId: wsObjId,
+        role: { $in: ['owner', 'admin'] },
+        membershipStatus: 'active'
+    })
+        .select('userId')
+        .lean();
 
-    const ids = new Set(adminMembers.map((m) => String(m.userId)));
-    if (ws?.ownerId) ids.add(String(ws.ownerId));
-    return Array.from(ids);
+    return adminMembers.map((m) => String(m.userId));
 }
 
 function emitSocketToUsers(userIds, eventName, payload) {
@@ -136,7 +166,7 @@ export const whatsappService = {
         if (rawStatus === 'new' || rawStatus === 'pending' || rawStatus === 'reopened') {
             enquiry.status = 'in_progress';
             if (enquiry.taskId) {
-                await Task.findByIdAndUpdate(enquiry.taskId, {
+                await Task.findOneAndUpdate({ _id: enquiry.taskId, workspaceId }, {
                     $set: { status: 'in_progress' }
                 }).catch(() => {});
             }
@@ -315,6 +345,15 @@ export const whatsappService = {
             return { received: true, processedMessages: 0, updatedStatuses: 0 };
         }
 
+        // Workspace isolation: the Meta Cloud API webhook includes the receiving
+        // business phone number id in `value.metadata.phone_number_id`. We resolve
+        // that to a single workspace and only ever match/mutate records in it.
+        const configuredPhoneNumberId = (
+            process.env.WHATSAPP_PHONE_NUMBER_ID ||
+            env.WHATSAPP_PHONE_NUMBER_ID ||
+            ''
+        ).trim();
+
         let processedMessages = 0;
         let updatedStatuses = 0;
         const deliveries = [];
@@ -325,14 +364,38 @@ export const whatsappService = {
                 if (change?.field !== 'messages') continue;
                 const value = change.value || {};
 
-                // 1. Update delivery/read statuses on outgoing messages
+                // Incoming phone number id for this change (if present)
+                const incomingPhoneNumberId = String(value?.metadata?.phone_number_id || '').trim();
+
+                // If a phone number id is present and it doesn't match this server's
+                // configured business number, ignore the change entirely (it belongs to
+                // another number / workspace we don't serve).
+                let workspaceId = null;
+                if (incomingPhoneNumberId) {
+                    if (!configuredPhoneNumberId || incomingPhoneNumberId !== configuredPhoneNumberId) {
+                        logger.warn(`WhatsApp webhook ignored: phone_number_id ${incomingPhoneNumberId} is not mapped to this server`);
+                        continue;
+                    }
+                }
+                // Single-number model: all incoming messages for the configured number
+                // are attributed to the workspace that owns that number. If no mapping
+                // exists we cannot safely attribute the tenant, so fail closed.
+                workspaceId = configuredPhoneNumberId
+                    ? await resolveWorkspaceForWhatsAppNumber(configuredPhoneNumberId)
+                    : null;
+                if (!workspaceId) {
+                    logger.warn('WhatsApp webhook ignored: no workspace mapped to WhatsApp phone number');
+                    continue;
+                }
+
+                // 1. Update delivery/read statuses on outgoing messages (TENANT-SCOPED)
                 if (Array.isArray(value.statuses)) {
                     for (const st of value.statuses) {
                         const waId = st?.id;
                         const statusVal = String(st?.status || '').toLowerCase();
                         if (!waId || !['sent', 'delivered', 'read', 'failed'].includes(statusVal)) continue;
                         const upd = await ChatMessage.updateOne(
-                            { waMessageId: waId },
+                            { waMessageId: waId, workspaceId },
                             { $set: { status: statusVal } }
                         );
                         if (upd.modifiedCount > 0) updatedStatuses += 1;
@@ -358,15 +421,16 @@ export const whatsappService = {
                     if (!fromRaw || !text) continue;
 
                     if (waMessageId) {
-                        const duplicate = await ChatMessage.exists({ waMessageId });
+                        const duplicate = await ChatMessage.exists({ waMessageId, workspaceId });
                         if (duplicate) continue;
                     }
 
                     const normalizedFrom = formatIndianWhatsAppNumber(fromRaw);
                     const lookupVariants = phoneLookupVariants(fromRaw);
 
-                    // Match the customer's most recent active enquiry first, else latest enquiry for that phone
+                    // Match the customer's most recent active enquiry ONLY within this workspace
                     const phoneFilter = {
+                        workspaceId,
                         $or: [
                             ...(normalizedFrom ? [{ 'metadata.phoneNormalized': normalizedFrom }] : []),
                             { phone: { $in: lookupVariants } }
@@ -383,7 +447,7 @@ export const whatsappService = {
                     }
 
                     if (!enquiry) {
-                        logger.warn(`WhatsApp webhook message ignored: no enquiry matched phone ${normalizedFrom || fromRaw}`);
+                        logger.warn(`WhatsApp webhook message ignored: no enquiry matched phone ${normalizedFrom || fromRaw} in workspace ${workspaceId}`);
                         continue;
                     }
 
@@ -417,8 +481,17 @@ export const whatsappService = {
                     for (const oid of ownerAdminIds) {
                         notifRecipients.set(String(oid), '/whatsapp-inbox');
                     }
-                    if (assignedStaffId && !notifRecipients.has(assignedStaffId)) {
-                        notifRecipients.set(assignedStaffId, '/employee/whatsapp');
+                    // The assigned staff member is notified only while their membership in
+                    // this workspace is still ACTIVE (revoked staff must not get alerts).
+                    if (assignedStaffId && mongoose.Types.ObjectId.isValid(assignedStaffId) && !notifRecipients.has(assignedStaffId)) {
+                        const assigneeMembership = await Membership.findOne({
+                            workspaceId: enquiry.workspaceId,
+                            userId: assignedStaffId,
+                            membershipStatus: 'active'
+                        }).select('_id').lean();
+                        if (assigneeMembership) {
+                            notifRecipients.set(assignedStaffId, '/employee/whatsapp');
+                        }
                     }
 
                     if (notifRecipients.size > 0) {

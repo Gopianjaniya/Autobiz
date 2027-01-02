@@ -6,23 +6,24 @@ import { AppError } from '../../utils/AppError.js';
 
 const escapeRegex = (str) => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-export const resolveRoleScope = ({ userRole, globalRole, userDepartment }) => {
+// Authorization authority is the VERIFIED workspace membership role only.
+// A user's global account role (e.g. owner of their own company) must NEVER
+// elevate privileges inside another workspace where they are only a staff member.
+const FULL_ACCESS_ROLES = ['owner', 'admin', 'manager'];
+
+export const resolveRoleScope = ({ userRole, _globalRole, userDepartment }) => {
+    // `_globalRole` is intentionally ignored. Kept in the signature so existing
+    // callers don't break while we migrate them.
     const normalizedWs = String(userRole || '').toLowerCase();
-    const normalizedGlobal = String(globalRole || '').toLowerCase();
-    const isOwnerOrAdmin =
-        ['owner', 'admin', 'manager'].includes(normalizedWs) ||
-        ['owner', 'admin'].includes(normalizedGlobal);
-    const effectiveDept = String(
-        userDepartment ||
-        (['sales', 'support', 'delivery'].includes(normalizedWs) ? normalizedWs : '')
-    ).trim();
-    const isEmployee = !isOwnerOrAdmin && (
-        normalizedGlobal === 'employee' ||
-        normalizedWs === 'employee' ||
-        normalizedGlobal === 'member' ||
-        normalizedWs === 'member' ||
-        ['sales', 'support', 'delivery'].includes(normalizedWs)
-    );
+    const isOwnerOrAdmin = FULL_ACCESS_ROLES.includes(normalizedWs);
+    // Department: explicit membership department (category) wins; otherwise the
+    // workspace role itself may be a department-style role (sales/support/delivery).
+    const effectiveDept = String(userDepartment || normalizedWs).trim();
+    // Any non-empty workspace role that is not owner/admin/manager is a restricted
+    // employee/staff scope (fail closed: an unknown role never gets full access).
+    // An EMPTY / missing workspace role means "no identity context" (internal/service
+    // call); those callers are already tenant-scoped by workspaceId.
+    const isEmployee = !isOwnerOrAdmin && Boolean(normalizedWs);
     return { isOwnerOrAdmin, isEmployee, effectiveDept };
 };
 

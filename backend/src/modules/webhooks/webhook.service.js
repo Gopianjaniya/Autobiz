@@ -2,6 +2,7 @@ import { logger } from '../../config/logger.js';
 import { workflowQueue } from '../../queues/workflow.queue.js';
 import { Workflow } from '../workflows/workflow.model.js';
 import { Trigger } from '../triggers/trigger.model.js';
+import { Execution } from '../executions/execution.model.js';
 import { AppError } from '../../utils/AppError.js';
 import crypto from 'crypto';
 
@@ -69,24 +70,36 @@ export const webhookService = {
     }
 
     const safeHeaders = sanitizeHeaders(headers);
-    const executionId =
-      'exec_hook_' + Date.now() + '_' + crypto.randomBytes(4).toString('hex');
+
+    // Create a real, tenant-scoped Execution record so the worker can load and
+    // update it (and so it is visible/tenant-filtered in the dashboard).
+    const execution = await Execution.create({
+      workspaceId: trigger.workspaceId,
+      workflowId: targetWorkflow._id,
+      triggerType: 'webhook',
+      status: 'queued',
+      context: { webhookPayload: payload, headers: safeHeaders },
+      steps: (targetWorkflow.nodes || []).map((n) => ({
+        nodeId: n.id,
+        nodeTitle: n.title,
+        status: 'pending',
+      })),
+    });
 
     await workflowQueue.add({
-      executionId,
-      workflowId: targetWorkflow._id,
-      workflowData: targetWorkflow,
+      executionId: execution._id.toString(),
+      workflowId: targetWorkflow._id.toString(),
+      workspaceId: trigger.workspaceId.toString(),
       context: {
         webhookPayload: payload,
         headers: safeHeaders,
-        workspaceId: targetWorkflow.workspaceId,
       },
     });
 
     logger.info(
-      `Webhook triggered workflow ${targetWorkflow._id} in workspace ${targetWorkflow.workspaceId}`,
+      `Webhook triggered workflow ${targetWorkflow._id} in workspace ${trigger.workspaceId}`,
     );
 
-    return { received: true, timestamp: new Date() };
+    return { received: true, executionId: execution._id, timestamp: new Date() };
   },
 };

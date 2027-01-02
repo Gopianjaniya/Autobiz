@@ -2,6 +2,8 @@ import axios from 'axios';
 import { useAuthStore } from '../store/authStore.js';
 
 const api = axios.create({
+  // In dev, always go through the Vite proxy (/api/v1) unless an explicit
+  // cross-origin URL was configured. Falls back to '/api/v1' when unset.
   baseURL: import.meta.env.VITE_API_BASE_URL || '/api/v1',
   headers: {
     'Content-Type': 'application/json'

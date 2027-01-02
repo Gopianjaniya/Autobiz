@@ -25,23 +25,14 @@ export const requireWorkspace = async(req, res, next) => {
             return next(new AppError('Workspace not found', 404));
         }
 
-        // Validate active membership for the authenticated user
-        let membership = await Membership.findOne({
+        // Validate membership for the authenticated user (authorization authority).
+        // NOTE: We deliberately do NOT auto-heal/create a membership here. If a
+        // membership was revoked (or never granted) it must stay denied — otherwise a
+        // revoked owner could resurrect their own access by matching Workspace.ownerId.
+        const membership = await Membership.findOne({
             workspaceId: workspace._id,
             userId: req.user._id
         });
-
-        // Auto-heal owner membership if user is the verified creator/owner of the workspace
-        if (!membership && workspace.ownerId && workspace.ownerId.toString() === req.user._id.toString()) {
-            membership = await Membership.create({
-                workspaceId: workspace._id,
-                userId: req.user._id,
-                role: 'owner',
-                category: 'Operations',
-                permissions: ['*'],
-                membershipStatus: 'active'
-            });
-        }
 
         if (!membership) {
             return next(new AppError('Forbidden: You are not a member of this workspace', 403));

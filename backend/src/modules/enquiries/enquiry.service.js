@@ -36,19 +36,17 @@ const notifyWorkspaceOwnersUnassigned = async ({ workspaceId, enquiry }) => {
     try {
         if (mongoose.connection.readyState !== 1) return;
         const wsObjId = new mongoose.Types.ObjectId(workspaceId);
-        const [adminMembers, ws] = await Promise.all([
-            Membership.find({
-                workspaceId: wsObjId,
-                role: { $in: ['owner', 'admin'] },
-                membershipStatus: 'active'
-            })
-                .select('userId')
-                .lean(),
-            Workspace.findById(wsObjId).select('ownerId').lean()
-        ]);
+        const adminMembers = await Membership.find({
+            workspaceId: wsObjId,
+            role: { $in: ['owner', 'admin'] },
+            membershipStatus: 'active'
+        })
+            .select('userId')
+            .lean();
 
+        // Recipients are the ACTIVE owner/admin memberships only. A revoked owner/admin
+        // must not keep receiving workspace notifications.
         const recipientIds = new Set(adminMembers.map((m) => String(m.userId)));
-        if (ws?.ownerId) recipientIds.add(String(ws.ownerId));
         if (recipientIds.size === 0) return;
 
         await Notification.insertMany(
@@ -213,12 +211,17 @@ const enrichEnquiryWithAI = async ({
 };
 
 const buildEnquiryAccessAndClauses = ({ userId, userRole, globalRole, userDepartment }) => {
-    const { isOwnerOrAdmin, isEmployee, effectiveDept } = resolveRoleScope({
+    // Internal / service-level calls (no identity context at all) are trusted to be
+    // already tenant-scoped by workspaceId. Only a verified workspace role restricts
+    // results: anything other than owner/admin/manager gets employee-style scoping
+    // (fail closed — no workspace role must never mean "see everything").
+    if (!userRole) return [];
+    const { isOwnerOrAdmin, effectiveDept } = resolveRoleScope({
         userRole,
         globalRole,
         userDepartment
     });
-    if (isOwnerOrAdmin || !isEmployee) return [];
+    if (isOwnerOrAdmin) return [];
 
     const scopeOr = [];
     if (userId && mongoose.Types.ObjectId.isValid(String(userId))) {
@@ -674,7 +677,7 @@ export const enquiryService = {
                     : ['resolved', 'completed', 'delivered', 'closed'].includes(normalizedStatus)
                         ? 'done'
                         : 'pending';
-            await Task.findByIdAndUpdate(enquiry.taskId, {
+            await Task.findOneAndUpdate({ _id: enquiry.taskId, workspaceId }, {
                 $set: { status: mappedTaskStatus, completedAt: mappedTaskStatus === 'done' ? new Date() : null }
             }).catch(() => {});
         }
@@ -707,7 +710,7 @@ export const enquiryService = {
             enquiry.category = matchedDept;
             enquiry.department = resolveEnquiryDepartment(matchedDept);
             if (enquiry.taskId) {
-                await Task.findByIdAndUpdate(enquiry.taskId, { $set: { department: matchedDept } }).catch(() => {});
+                await Task.findOneAndUpdate({ _id: enquiry.taskId, workspaceId }, { $set: { department: matchedDept } }).catch(() => {});
             }
             if (currentUserId && mongoose.Types.ObjectId.isValid(currentUserId)) {
                 enquiry.notes.push({
@@ -724,7 +727,7 @@ export const enquiryService = {
             if (!assignedToUserId) {
                 enquiry.assignedTo = null;
                 if (enquiry.taskId) {
-                    await Task.findByIdAndUpdate(enquiry.taskId, { $set: { assignedTo: null } }).catch(() => {});
+                    await Task.findOneAndUpdate({ _id: enquiry.taskId, workspaceId }, { $set: { assignedTo: null } }).catch(() => {});
                 }
                 if (currentUserId && mongoose.Types.ObjectId.isValid(currentUserId)) {
                     enquiry.notes.push({
@@ -757,7 +760,7 @@ export const enquiryService = {
                 // For non-Delivery enquiries, link a follow-up task on manual assignment;
                 // Delivery orders track their lifecycle directly on the enquiry without a duplicate task.
                 if (enquiry.taskId) {
-                    await Task.findByIdAndUpdate(enquiry.taskId, {
+                    await Task.findOneAndUpdate({ _id: enquiry.taskId, workspaceId }, {
                         $set: { assignedTo: assignedUser._id, department: enquiry.category || 'General' }
                     }).catch(() => {});
                 } else if (String(enquiry.category || '').toLowerCase() !== 'delivery') {

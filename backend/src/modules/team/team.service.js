@@ -11,7 +11,16 @@ const assertOwner = async (workspaceId, currentUserId) => {
     if (!ws) throw new AppError('Workspace not found', 404);
     const isWsOwner = ws.ownerId && ws.ownerId.toString() === currentUserId.toString();
     const membership = await Membership.findOne({ workspaceId, userId: currentUserId, membershipStatus: 'active' });
-    const role = membership?.role || (isWsOwner ? 'owner' : null);
+    // A revoked/suspended membership blocks the ownerId fallback as well — a revoked
+    // workspace owner must not be able to manage team access.
+    const blocked = !membership && isWsOwner
+        ? await Membership.findOne({
+              workspaceId,
+              userId: currentUserId,
+              membershipStatus: { $in: ['revoked', 'suspended'] }
+          })
+        : null;
+    const role = membership?.role || (isWsOwner && !blocked ? 'owner' : null);
     if (role !== 'owner' && role !== 'admin') {
         throw new AppError('Forbidden: Only the workspace Owner can manage team access', 403);
     }

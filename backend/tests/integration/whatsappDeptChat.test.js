@@ -87,7 +87,10 @@ test.before(async () => {
     workspace = await Workspace.create({
         name: 'AutoBiz Electronics',
         slug: `wa-org-${suffix}`,
-        ownerId: owner._id
+        ownerId: owner._id,
+        // Inbound WhatsApp messages are attributed to the workspace that owns the
+        // receiving business phone_number_id — this test posts as `shop_phone_1`.
+        storeSettings: { whatsappPhoneNumberId: 'shop_phone_1' }
     });
 
     await Membership.create([
@@ -170,7 +173,10 @@ test('Storefront enquiry routes to least-loaded On-Duty Sales staff and saves de
 
 test('Incoming WhatsApp webhook notifies ONLY assigned Sales staff + Owner (hidden from Delivery & Support)', async () => {
     const origVerify = process.env.WHATSAPP_VERIFY_TOKEN;
+    const origNum = process.env.WHATSAPP_PHONE_NUMBER_ID;
     process.env.WHATSAPP_VERIFY_TOKEN = 'wa-verify-secret-123';
+    // The tenant is resolved from the configured business number id on the server.
+    process.env.WHATSAPP_PHONE_NUMBER_ID = 'shop_phone_1';
 
     try {
         const badVerify = await fetch(`${baseUrl}/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=nope&hub.challenge=xyz`);
@@ -250,6 +256,8 @@ test('Incoming WhatsApp webhook notifies ONLY assigned Sales staff + Owner (hidd
     } finally {
         if (origVerify === undefined) delete process.env.WHATSAPP_VERIFY_TOKEN;
         else process.env.WHATSAPP_VERIFY_TOKEN = origVerify;
+        if (origNum === undefined) delete process.env.WHATSAPP_PHONE_NUMBER_ID;
+        else process.env.WHATSAPP_PHONE_NUMBER_ID = origNum;
     }
 });
 

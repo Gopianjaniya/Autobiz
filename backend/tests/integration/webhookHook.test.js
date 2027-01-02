@@ -241,10 +241,8 @@ describe('Webhook hookId isolation & safe context', () => {
       assert.equal(body.status, 'success');
       assert.equal(state.jobs.length, 1);
       assert.equal(String(state.jobs[0].workflowId), String(workflowB._id));
-      assert.equal(
-        String(state.jobs[0].context.workspaceId),
-        String(workspaceB._id),
-      );
+      // Tenant context travels on the job itself so the worker can scope every load.
+      assert.equal(String(state.jobs[0].workspaceId), String(workspaceB._id));
     });
   });
 
@@ -262,7 +260,8 @@ describe('Webhook hookId isolation & safe context', () => {
 
       const job = state.jobs[0];
       assert.equal(String(job.workflowId), String(activeWorkflowA._id));
-      assert.equal(String(job.context.workspaceId), String(workspaceA._id));
+      assert.equal(String(job.workspaceId), String(workspaceA._id));
+      assert.equal(job.context.workspaceId, undefined, 'client payload must not carry workspaceId in context');
       assert.deepEqual(job.context.webhookPayload, {
         event: 'test.order.created',
         orderId: 42,

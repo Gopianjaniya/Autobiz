@@ -73,9 +73,9 @@ const buildWorkspaceAssistantContext = async ({
         globalRole,
         userDepartment
     });
-    const isManager =
-        String(userRole || '').toLowerCase() === 'manager' ||
-        String(globalRole || '').toLowerCase() === 'manager';
+    // Manager elevation must come from the verified workspace role only,
+    // never from the global account role.
+    const isManager = String(userRole || '').toLowerCase() === 'manager';
     const fullWorkspaceAccess = isOwnerOrAdmin || isManager || !isEmployee;
 
     const now = new Date();

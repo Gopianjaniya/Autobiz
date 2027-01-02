@@ -18,12 +18,12 @@ const router = Router();
 // All product catalog management routes require workspace auth
 router.use(authenticate, requireWorkspace);
 
-router.get('/', authorize(PERMISSIONS.ENQUIRY_MANAGE), productController.list);
-router.post('/', authorize(PERMISSIONS.ENQUIRY_MANAGE), uploadImage, validate(createProductSchema), productController.create);
-router.post('/ai-describe', authorize(PERMISSIONS.ENQUIRY_MANAGE), validate(aiDescribeProductSchema), productController.aiDescribe);
-router.post('/ai-analyze-image', authorize(PERMISSIONS.ENQUIRY_MANAGE), uploadImage, productController.analyzeImage);
-router.get('/:id', authorize(PERMISSIONS.ENQUIRY_MANAGE), validate(productIdParamsSchema), productController.getById);
-router.patch('/:id', authorize(PERMISSIONS.ENQUIRY_MANAGE), uploadImage, validate({ ...updateProductSchema, params: productIdParamsSchema.params }), productController.update);
-router.delete('/:id', authorize(PERMISSIONS.ENQUIRY_MANAGE), validate(productIdParamsSchema), productController.remove);
+router.get('/', authorize(PERMISSIONS.PRODUCT_VIEW), productController.list);
+router.post('/', authorize(PERMISSIONS.PRODUCT_CREATE), uploadImage, validate(createProductSchema), productController.create);
+router.post('/ai-describe', authorize(PERMISSIONS.PRODUCT_CREATE), validate(aiDescribeProductSchema), productController.aiDescribe);
+router.post('/ai-analyze-image', authorize(PERMISSIONS.PRODUCT_CREATE), uploadImage, productController.analyzeImage);
+router.get('/:id', authorize(PERMISSIONS.PRODUCT_VIEW), validate(productIdParamsSchema), productController.getById);
+router.patch('/:id', authorize(PERMISSIONS.PRODUCT_UPDATE), uploadImage, validate({ ...updateProductSchema, params: productIdParamsSchema.params }), productController.update);
+router.delete('/:id', authorize(PERMISSIONS.PRODUCT_DELETE), validate(productIdParamsSchema), productController.remove);
 
 export default router;

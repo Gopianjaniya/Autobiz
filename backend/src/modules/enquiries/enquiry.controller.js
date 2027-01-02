@@ -40,11 +40,17 @@ export const enquiryController = {
         if (!mongoose.Types.ObjectId.isValid(orgParam)) {
             const ws = await Workspace.findOne({ slug: orgParam.toLowerCase() });
             if (!ws) return res.status(404).json({ status: 'fail', message: 'Store not found' });
+            if (ws.storeSettings?.storeEnabled === false) {
+                return res.status(404).json({ status: 'fail', message: 'This storefront is currently unavailable' });
+            }
             workspaceId = ws._id.toString();
             workspaceSlug = ws.slug;
         } else {
             const ws = await Workspace.findById(orgParam);
             if (!ws) return res.status(404).json({ status: 'fail', message: 'Store not found' });
+            if (ws.storeSettings?.storeEnabled === false) {
+                return res.status(404).json({ status: 'fail', message: 'This storefront is currently unavailable' });
+            }
             workspaceId = ws._id.toString();
             workspaceSlug = ws.slug;
         }

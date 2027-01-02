@@ -7,6 +7,41 @@ import { getDefaultPermissionsForCategory } from '../invitations/invitation.serv
 import { AppError } from '../../utils/AppError.js';
 import { normalizePhoneForStorage } from '../../utils/phoneUtils.js';
 
+// Strip sensitive credential material from workspace docs before returning to clients.
+export const sanitizeWorkspaceForClient = (ws) => {
+    if (!ws) return ws;
+    const wsObj = typeof ws.toObject === 'function' ? ws.toObject() : { ...ws };
+    const out = { ...wsObj };
+    if (out.autoStorySettings?.metaCredentials) {
+        const { encryptedPageAccessToken, ...safeCreds } = out.autoStorySettings.metaCredentials;
+        out.autoStorySettings = {
+            ...out.autoStorySettings,
+            metaCredentials: {
+                ...safeCreds,
+                hasToken: Boolean(encryptedPageAccessToken)
+            }
+        };
+    }
+    return out;
+};
+
+// Resolve the membership used to authorize join-request management.
+// An active owner/admin membership wins. Otherwise, a workspace owner without any
+// membership row is allowed — EXCEPT when an explicit revoked/suspended membership
+// exists (revocation must never be bypassed via Workspace.ownerId).
+const resolveJoinManagerMembership = async(workspaceId, currentUserId) => {
+    const active = await Membership.findOne({ workspaceId, userId: currentUserId, membershipStatus: 'active' });
+    if (active) return active;
+    const ws = await Workspace.findById(workspaceId);
+    if (!ws || !ws.ownerId || ws.ownerId.toString() !== currentUserId.toString()) return null;
+    const blocked = await Membership.findOne({
+        workspaceId,
+        userId: currentUserId,
+        membershipStatus: { $in: ['revoked', 'suspended'] }
+    });
+    return blocked ? null : { role: 'owner' };
+};
+
 export const workspaceService = {
     create: async(userId, data) => {
         const slug = `${data.name.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${Date.now().toString().slice(-4)}`;
@@ -19,7 +54,10 @@ export const workspaceService = {
         await Membership.create({
             workspaceId: workspace._id,
             userId,
-            role: 'owner'
+            role: 'owner',
+            category: 'Operations',
+            permissions: ['*'],
+            membershipStatus: 'active'
         });
 
         return workspace;
@@ -29,13 +67,20 @@ export const workspaceService = {
         let memberships = await Membership.find({ userId, membershipStatus: 'active' }).populate('workspaceId');
         let validMemberships = memberships.filter((m) => m.workspaceId != null);
 
-        // Self-heal: If user is owner of workspaces but membership was missing
+        // Self-heal: If user is owner of workspaces but membership was missing.
+        // IMPORTANT: never resurrect a REVOKED membership (a revoked owner must stay denied).
         const ownedWorkspaces = await Workspace.find({ ownerId: userId });
         for (const ow of ownedWorkspaces) {
-            const hasMembership = validMemberships.some(
+            const hasAnyMembership = validMemberships.some(
                 (m) => (m.workspaceId._id || m.workspaceId).toString() === ow._id.toString()
             );
-            if (!hasMembership) {
+            if (!hasAnyMembership) {
+                const revoked = await Membership.findOne({
+                    workspaceId: ow._id,
+                    userId,
+                    membershipStatus: 'revoked'
+                });
+                if (revoked) continue;
                 await Membership.create({
                     workspaceId: ow._id,
                     userId,
@@ -56,7 +101,7 @@ export const workspaceService = {
         return validMemberships.map((m) => {
             const ws = typeof m.workspaceId.toObject === 'function' ? m.workspaceId.toObject() : m.workspaceId;
             return {
-                ...ws,
+                ...sanitizeWorkspaceForClient(ws),
                 role: m.role || 'member',
                 category: m.category || 'Operations',
                 permissions: m.permissions || ['*']
@@ -76,7 +121,7 @@ export const workspaceService = {
 
         const ws = await Workspace.findById(workspaceId);
         if (!ws) throw new AppError('Workspace not found', 404);
-        return ws;
+        return sanitizeWorkspaceForClient(ws);
     },
 
     update: async(workspaceId, userId, data) => {
@@ -100,7 +145,7 @@ export const workspaceService = {
 
         const updated = await Workspace.findByIdAndUpdate(workspaceId, { $set: allowedData }, { new: true, runValidators: true });
         if (!updated) throw new AppError('Workspace not found', 404);
-        return updated;
+        return sanitizeWorkspaceForClient(updated);
     },
 
     getMembers: async(workspaceId, userId) => {
@@ -232,13 +277,7 @@ export const workspaceService = {
     },
 
     listJoinRequests: async(workspaceId, currentUserId) => {
-        let membership = await Membership.findOne({ workspaceId, userId: currentUserId, membershipStatus: 'active' });
-        if (!membership) {
-            const ws = await Workspace.findById(workspaceId);
-            if (ws && ws.ownerId && ws.ownerId.toString() === currentUserId.toString()) {
-                membership = { role: 'owner' };
-            }
-        }
+        const membership = await resolveJoinManagerMembership(workspaceId, currentUserId);
         if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) {
             throw new AppError('Forbidden: Only owners and admins can manage join requests', 403);
         }
@@ -249,13 +288,7 @@ export const workspaceService = {
     },
 
     approveJoinRequest: async(workspaceId, requestId, currentUserId, { role, category, permissions } = {}) => {
-        let membership = await Membership.findOne({ workspaceId, userId: currentUserId, membershipStatus: 'active' });
-        if (!membership) {
-            const ws = await Workspace.findById(workspaceId);
-            if (ws && ws.ownerId && ws.ownerId.toString() === currentUserId.toString()) {
-                membership = { role: 'owner' };
-            }
-        }
+        const membership = await resolveJoinManagerMembership(workspaceId, currentUserId);
         if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) {
             throw new AppError('Forbidden: Only owners and admins can approve join requests', 403);
         }
@@ -264,6 +297,9 @@ export const workspaceService = {
         if (!joinReq) throw new AppError('Join request not found', 404);
         if (joinReq.status === 'approved') {
             throw new AppError('Join request is already approved', 400);
+        }
+        if (joinReq.status !== 'pending') {
+            throw new AppError(`Join request is ${joinReq.status} and can no longer be approved`, 409);
         }
 
         const assignedCategory = category || joinReq.requestedCategory || 'Sales';
@@ -310,19 +346,19 @@ export const workspaceService = {
     },
 
     rejectJoinRequest: async(workspaceId, requestId, currentUserId, { reason = '' } = {}) => {
-        let membership = await Membership.findOne({ workspaceId, userId: currentUserId, membershipStatus: 'active' });
-        if (!membership) {
-            const ws = await Workspace.findById(workspaceId);
-            if (ws && ws.ownerId && ws.ownerId.toString() === currentUserId.toString()) {
-                membership = { role: 'owner' };
-            }
-        }
+        const membership = await resolveJoinManagerMembership(workspaceId, currentUserId);
         if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) {
             throw new AppError('Forbidden: Only owners and admins can reject join requests', 403);
         }
 
         const joinReq = await JoinRequest.findOne({ _id: requestId, workspaceId });
         if (!joinReq) throw new AppError('Join request not found', 404);
+        if (joinReq.status === 'approved') {
+            throw new AppError('Join request is already approved and can no longer be rejected', 409);
+        }
+        if (joinReq.status === 'rejected') {
+            throw new AppError('Join request has already been rejected', 400);
+        }
 
         joinReq.status = 'rejected';
         joinReq.rejectionReason = reason ? reason.trim() : 'Declined by organization owner';

@@ -21,7 +21,8 @@ export const updateWorkspaceSchema = {
             tagline: z.string().max(160).optional(),
             location: z.string().max(120).optional(),
             logoUrl: z.string().max(2048).optional(),
-            whatsappNumber: z.string().max(20).optional()
+            whatsappNumber: z.string().max(20).optional(),
+            whatsappPhoneNumberId: z.string().max(64).optional()
         }).optional()
     })
 };
